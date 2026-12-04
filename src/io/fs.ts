@@ -18,8 +18,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Places, placePaths } from "fleethosts/places";
+import { errorMessage } from "./errors.ts";
 
 export type Hashes = Record<string, string>;
 
@@ -28,7 +29,7 @@ export type Hashes = Record<string, string>;
  * such as `__proto__` or `constructor` is a key like any other, and a missing one reads undefined.
  */
 export function dict<T>(entries: Iterable<readonly [string, T]> = []): Record<string, T> {
-  const out = Object.create(null) as Record<string, T>;
+  const out: Record<string, T> = Object.create(null);
   for (const [key, value] of entries) out[key] = value;
   return out;
 }
@@ -187,6 +188,24 @@ export const inside = (root: string, path: string) => {
   const rel = relative(root, path);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
+
+/**
+ * The same folder, also when one path reaches it another way: a Windows 8.3 name
+ * (C:\Users\RUNNER~1), a subst drive or a link. A path that does not exist compares as written.
+ */
+export function samePath(a: string, b: string): boolean {
+  const same = (x: string, y: string) =>
+    process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+  if (same(resolve(a), resolve(b))) return true;
+  const real = (path: string) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  return same(real(a), real(b));
+}
 
 /** Whether the `/`-separated `rel` under `root` is a link or sits in a folder that is one. */
 export function linkOnPath(root: string, rel: string): boolean {
@@ -431,16 +450,20 @@ export function copyResolved(
 
 const REPLACING = /^\.(.+)\.(\d+)\.(new|old)$/;
 
+/** The folders beside `to` that a replacement builds the new tree in and moves the old one to. */
+const replacingPaths = (to: string) => {
+  const stem = join(dirname(to), `.${basename(to)}.${process.pid}`);
+  return { temp: `${stem}.new`, old: `${stem}.old` };
+};
+
 /**
  * Replaces the folder `to` with `from`, copied or, with `move`, renamed. The new tree is made
  * beside `to` and renamed into place, so a crash leaves the old tree or the new one, never half of
  * one; `recoverReplaced` cleans up after it.
  */
 export function replaceDir(places: Places, from: string, to: string, { move = false } = {}) {
-  const parent = dirname(to);
-  mkdirSync(parent, { recursive: true });
-  const temp = join(parent, `.${basename(to)}.${process.pid}.new`);
-  const old = join(parent, `.${basename(to)}.${process.pid}.old`);
+  mkdirSync(dirname(to), { recursive: true });
+  const { temp, old } = replacingPaths(to);
   rmSync(temp, { recursive: true, force: true });
   rmSync(old, { recursive: true, force: true });
   if (move) moveDir(places, from, temp);
@@ -463,9 +486,7 @@ export function replaceUnchanged(
   to: string,
   expected: Hashes,
 ): string[] {
-  const parent = dirname(to);
-  const temp = join(parent, `.${basename(to)}.${process.pid}.new`);
-  const old = join(parent, `.${basename(to)}.${process.pid}.old`);
+  const { temp, old } = replacingPaths(to);
   rmSync(temp, { recursive: true, force: true });
   rmSync(old, { recursive: true, force: true });
   copyTree(places, from, temp);
@@ -490,7 +511,7 @@ export function removeUnchanged(places: Places, dir: string, expected: Hashes): 
   if (lstat(dir) === undefined) return [];
   let edited = changedFiles(expected, hashDir(places, dir));
   if (edited.length > 0) return edited;
-  const old = join(dirname(dir), `.${basename(dir)}.${process.pid}.old`);
+  const { old } = replacingPaths(dir);
   rmSync(old, { recursive: true, force: true });
   renameSync(dir, old);
   edited = changedFiles(expected, hashDir(places, old));
@@ -511,10 +532,11 @@ export function recoverReplaced(dir: string) {
   recoverRenames(dir);
   for (const name of readdirSync(dir)) {
     const match = REPLACING.exec(name);
-    if (!match) continue;
+    const original = match?.[1];
+    if (original === undefined) continue;
     const path = join(dir, name);
-    const target = join(dir, match[1]!);
-    if (match[3] === "old" && lstat(target) === undefined) renameSync(path, target);
+    const target = join(dir, original);
+    if (match?.[3] === "old" && lstat(target) === undefined) renameSync(path, target);
     else rmSync(path, { recursive: true, force: true });
   }
 }
@@ -571,9 +593,11 @@ export function renameFolder(from: string, to: string): boolean {
 export function recoverRenames(dir: string, names?: ReadonlySet<string>) {
   for (const name of readdirSync(dir)) {
     const match = RENAMING.exec(name);
-    if (!match || isRunning(Number(match[2])) || (names && !names.has(match[1]!))) continue;
-    const original = join(dir, match[1]!);
-    if (lstat(original) === undefined) renameSync(join(dir, name), original);
+    const original = match?.[1];
+    if (original === undefined || isRunning(Number(match?.[2])) || (names && !names.has(original)))
+      continue;
+    const restored = join(dir, original);
+    if (lstat(restored) === undefined) renameSync(join(dir, name), restored);
   }
 }
 
@@ -585,7 +609,7 @@ export function isErrno(error: unknown, ...codes: string[]): boolean {
 export class JsonFileError extends Error {}
 
 /** Some Windows editors start a UTF-8 file with a byte order mark, which JSON.parse refuses. */
-const withoutBom = (text: string) => text.replace(/^\uFEFF/, "");
+export const withoutBom = (text: string) => text.replace(/^\uFEFF/, "");
 
 /** Every JSON object as a `dict`, so the names it is keyed by never reach Object.prototype. */
 const parse = (text: string): unknown =>
@@ -603,7 +627,7 @@ export function readJson(path: string): unknown {
   try {
     return parse(text);
   } catch (error) {
-    throw new JsonFileError(`${path} is not valid JSON: ${(error as Error).message}`);
+    throw new JsonFileError(`${path} is not valid JSON: ${errorMessage(error)}`);
   }
 }
 
@@ -630,7 +654,9 @@ export function tempOwner(): string {
   if (process.platform === "linux")
     try {
       ns = `-ns${readlinkSync("/proc/self/ns/pid").replace(/\D/g, "")}`;
-    } catch {}
+    } catch {
+      // No pid namespace to read (an old kernel, a restricted container): the host name alone names the owner.
+    }
   owner = `${
     hostname()
       .replace(/[^A-Za-z0-9-]/g, "-")
@@ -647,7 +673,8 @@ export function jsonTemp(path: string, pid = process.pid): string {
 /** Who wrote a temporary file named by `jsonTemp`, or undefined for any other name. */
 export function jsonTempWriter(name: string): { owner: string; pid: number } | undefined {
   const match = /\.json\.([A-Za-z0-9-]+)\.(\d+)\.[0-9a-f]{12}\.tmp$/.exec(name);
-  return match ? { owner: match[1]!, pid: Number(match[2]) } : undefined;
+  const owner = match?.[1];
+  return owner === undefined ? undefined : { owner, pid: Number(match?.[2]) };
 }
 
 /** Writes JSON through a temporary file, so a crash never leaves half a file. */
@@ -662,11 +689,15 @@ export function writeJson(path: string, value: unknown) {
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** A list of strings, as a JSON file may hold one. */
+export const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
 /**
  * Where JSON.parse stopped in a file, as " at line L column C", without the snippet of the text
  * its message can quote, since the file may hold a secret.
  */
 export function jsonErrorAt(error: unknown): string {
-  const at = /\(line (\d+) column (\d+)\)/.exec(error instanceof Error ? error.message : "");
+  const at = /\(line (\d+) column (\d+)\)/.exec(errorMessage(error));
   return at ? ` at line ${at[1]} column ${at[2]}` : "";
 }

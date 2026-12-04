@@ -27,6 +27,7 @@ export {
   type McpProblem,
   type McpServer,
   type McpTranslation,
+  isMcpAgent,
   mcpEntries,
   parseMcpFile,
   parseTemplate,

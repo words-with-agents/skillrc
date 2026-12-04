@@ -5,8 +5,16 @@
  * included. Each state has the states it reaches without a character (`next`) and on one (`on`).
  */
 interface State {
-  next: number[];
-  on: { test: (char: string) => boolean; to: number }[];
+  id: number;
+  next: State[];
+  on: { test: (char: string) => boolean; to: State }[];
+}
+
+/** The automaton: where it starts, where a match ends, and how many states it has. */
+interface Automaton {
+  start: State;
+  accept: State;
+  size: number;
 }
 
 const dot = (char: string) =>
@@ -25,20 +33,21 @@ export function splitHookPattern(pattern: string): { id: string; glob: string } 
     : { id: pattern.slice(0, at), glob: pattern.slice(at + 1) };
 }
 
-function compile(chars: string): { states: State[]; accept: number } {
-  const states: State[] = [];
-  const add = () => states.push({ next: [], on: [] }) - 1;
-  let at = add();
+function compile(chars: string): Automaton {
+  let size = 0;
+  const add = (): State => ({ id: size++, next: [], on: [] });
+  const start = add();
+  let at = start;
   for (let i = 0; i < chars.length; i++) {
-    const char = chars[i]!;
+    const char = chars.charAt(i);
     if (char === "/" && chars.length === i + 3 && chars[i + 1] === "*" && chars[i + 2] === "*") {
       // `(?:/.*)?`: nothing, or `/` and then anything.
       const end = add();
       const rest = add();
-      states[at]!.next.push(end);
-      states[at]!.on.push({ test: (c) => c === "/", to: rest });
-      states[rest]!.on.push({ test: dot, to: rest });
-      states[rest]!.next.push(end);
+      at.next.push(end);
+      at.on.push({ test: (c) => c === "/", to: rest });
+      rest.on.push({ test: dot, to: rest });
+      rest.next.push(end);
       at = end;
       break;
     }
@@ -47,27 +56,27 @@ function compile(chars: string): { states: State[]; accept: number } {
       if (chars[i + 2] === "/") {
         // `(?:.*/)?`: nothing, or anything that ends with `/`. `a/**/b` also matches `a/b`.
         const inner = add();
-        states[at]!.next.push(end, inner);
-        states[inner]!.on.push({ test: dot, to: inner }, { test: (c) => c === "/", to: end });
+        at.next.push(end, inner);
+        inner.on.push({ test: dot, to: inner }, { test: (c) => c === "/", to: end });
         i += 2;
       } else {
-        states[at]!.on.push({ test: dot, to: at });
-        states[at]!.next.push(end);
+        at.on.push({ test: dot, to: at });
+        at.next.push(end);
         i += 1;
       }
       at = end;
     } else if (char === "*") {
       const end = add();
-      states[at]!.on.push({ test: inSegment, to: at });
-      states[at]!.next.push(end);
+      at.on.push({ test: inSegment, to: at });
+      at.next.push(end);
       at = end;
     } else {
       const end = add();
-      states[at]!.on.push({ test: char === "?" ? inSegment : (c) => c === char, to: end });
+      at.on.push({ test: char === "?" ? inSegment : (c) => c === char, to: end });
       at = end;
     }
   }
-  return { states, accept: at };
+  return { start, accept: at, size };
 }
 
 /**
@@ -75,43 +84,42 @@ function compile(chars: string): { states: State[]; accept: number } {
  * kind, so counting state and target visits also bounds the time spent following edges.
  */
 function globMatches(
-  { states, accept }: ReturnType<typeof compile>,
+  { start, accept, size }: Automaton,
   path: string,
   spend: (work: number) => void,
 ): boolean {
-  const seen = new Uint32Array(states.length);
+  const seen = new Uint32Array(size);
   let round = 0;
   // The states `from` reach without a character, added to `into` once each per round: a worklist
   // shared by the whole round, so memory stays linear in the glob's length.
-  const close = (from: readonly number[], into: number[]) => {
+  const close = (from: readonly State[], into: State[]) => {
     spend(from.length);
-    const stack: number[] = [];
+    const stack: State[] = [];
     for (const state of from)
-      if (seen[state] !== round) {
-        seen[state] = round;
+      if (seen[state.id] !== round) {
+        seen[state.id] = round;
         stack.push(state);
       }
-    while (stack.length > 0) {
-      const state = stack.pop()!;
+    for (let state = stack.pop(); state; state = stack.pop()) {
       spend(1);
       into.push(state);
-      for (const to of states[state]!.next)
-        if (seen[to] !== round) {
-          seen[to] = round;
+      for (const to of state.next)
+        if (seen[to.id] !== round) {
+          seen[to.id] = round;
           stack.push(to);
         }
     }
     return into;
   };
   round++;
-  let current = close([0], []);
+  let current = close([start], []);
   for (let index = 0; index < path.length; index++) {
-    const char = path[index]!;
+    const char = path.charAt(index);
     round++;
     spend(current.length);
-    const targets: number[] = [];
+    const targets: State[] = [];
     for (const state of current)
-      for (const edge of states[state]!.on) if (edge.test(char)) targets.push(edge.to);
+      for (const edge of state.on) if (edge.test(char)) targets.push(edge.to);
     const after = close(targets, []);
     if (after.length === 0) return false;
     current = after;
@@ -131,7 +139,7 @@ export function globFilter(glob: string, label = "glob"): (path: string) => bool
       throw new GlobWorkLimitError(`${label} exceeded the matching work limit; narrow the pattern`);
   };
   return (path) => {
-    spend(1 + path.length + compiled.states.length);
+    spend(1 + path.length + compiled.size);
     return globMatches(compiled, path.normalize("NFC"), spend);
   };
 }

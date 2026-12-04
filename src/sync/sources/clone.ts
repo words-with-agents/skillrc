@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
+  errorMessage,
   changedFiles,
   collisions,
   dict,
@@ -18,7 +19,6 @@ import {
   type SourceResult,
   type SourceContext,
   result,
-  message,
   neverFetched,
   discoverInPlace,
 } from "./discover.ts";
@@ -69,7 +69,9 @@ export async function syncClone(
           out.skills = await discoverInPlace(ctx.places, source, upstream.dir, out.warnings);
           out.to = upstream.commit;
         } catch (error) {
-          out.warnings.push(`${source.id}: cannot read ${gitUrl(source.git)}: ${message(error)}`);
+          out.warnings.push(
+            `${source.id}: cannot read ${gitUrl(source.git)}: ${errorMessage(error)}`,
+          );
         }
       }
       return out;
@@ -84,7 +86,7 @@ export async function syncClone(
       out.changed = (await gitOut(["ls-files", "-z"], dir)).split("\0").filter(Boolean);
     } catch (error) {
       out.status = "error";
-      out.error = message(error);
+      out.error = errorMessage(error);
       return out;
     }
   } else {
@@ -100,7 +102,7 @@ export async function syncClone(
     } catch (error) {
       // The clone is still on disk (git may be missing or broken): keep linking what it has.
       out.status = "error";
-      out.error = message(error);
+      out.error = errorMessage(error);
       out.changed = [];
       out.skills = await discoverInPlace(ctx.places, source, dir, out.warnings);
       return out;

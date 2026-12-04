@@ -7,6 +7,17 @@
 // By the package name: Node loads its UMD main as CommonJS. Its ESM build imports files without
 // extensions, which Node can't resolve.
 import { type Node as TreeNode, type ParseError, parseTree } from "jsonc-parser";
+import { isRecord } from "./fs.ts";
+import {
+  type Layout,
+  block,
+  indentAt,
+  inline,
+  layoutOf,
+  memberParts,
+  sameJson,
+  startsLine,
+} from "./jsontext.ts";
 
 interface Node {
   start: number;
@@ -21,21 +32,20 @@ interface Node {
  * trailing commas. Keys an object holds twice, which JSON.parse reads as the last one alone, go
  * into `duplicates`.
  */
-function parse(text: string, duplicates: string[]): Node | undefined {
+function offsets(text: string, duplicates: string[]): Node | undefined {
   const errors: ParseError[] = [];
   // A byte order mark reads as a space, which keeps every offset.
-  const root = parseTree(text.replace(/^\uFEFF/, " "), errors, { disallowComments: true });
+  const root = parseTree(text.replace(/^﻿/, " "), errors, { disallowComments: true });
   if (!root || errors.length > 0) return undefined;
   const node = (tree: TreeNode): Node => {
     const range = { start: tree.offset, end: tree.offset + tree.length };
     const children = tree.children ?? [];
     if (tree.type === "array") return { ...range, items: children.map(node) };
     if (tree.type !== "object") return range;
-    const members = children.map(({ children: [key, value] = [] }) => ({
-      key: key!.value as string,
-      keyStart: key!.offset,
-      value: node(value!),
-    }));
+    const members = children.map((member) => {
+      const [key, value] = memberParts(member);
+      return { key: String(key.value), keyStart: key.offset, value: node(value) };
+    });
     for (const [i, { key }] of members.entries())
       if (members.findIndex((member) => member.key === key) < i) duplicates.push(key);
     return { ...range, members };
@@ -49,10 +59,159 @@ interface Edit {
   text: string;
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+/** The text being edited, how it is laid out, and the edits collected so far. */
+interface Editor {
+  text: string;
+  layout: Layout;
+  edits: Edit[];
+}
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const multiline = ({ text }: Editor, node: Node) => /[\r\n]/.test(text.slice(node.start, node.end));
+
+/** Where new entries go in `container`, after its last entry, laid out like it. */
+function addAfter(ed: Editor, container: Node, last: Node | undefined, entries: string[]) {
+  if (entries.length === 0) return;
+  const { text, edits, layout } = ed;
+  const { eol, unit } = layout;
+  if (!last) {
+    // An empty container gets one entry per line.
+    const indent = indentAt(text, container.start);
+    edits.push({
+      start: container.start + 1,
+      end: container.end - 1,
+      text: `${eol}${entries.map((entry) => indent + unit + entry).join(`,${eol}`)}${eol}${indent}`,
+    });
+    return;
+  }
+  const lineBreak = multiline(ed, container) && startsLine(text, last.start);
+  const separator = lineBreak ? `,${eol}${indentAt(text, last.start)}` : ", ";
+  edits.push({ start: last.end, end: last.end, text: entries.map((e) => separator + e).join("") });
+}
+
+/** How a new value is written next to `sibling` (or in an empty container). */
+function layoutValue(ed: Editor, value: unknown, sibling: Node | undefined, container: Node) {
+  const { text, layout } = ed;
+  const indent =
+    sibling && startsLine(text, sibling.start)
+      ? indentAt(text, sibling.start)
+      : indentAt(text, container.start) + layout.unit;
+  // Beside a multi-line sibling, or alone in an empty container, an object or array gets lines.
+  const lines = sibling ? multiline(ed, sibling) : isRecord(value) || Array.isArray(value);
+  return lines ? block(value, indent, layout) : inline(value);
+}
+
+function replace(ed: Editor, node: Node, value: unknown) {
+  ed.edits.push({
+    start: node.start,
+    end: node.end,
+    text: multiline(ed, node)
+      ? block(value, indentAt(ed.text, node.start), ed.layout)
+      : inline(value),
+  });
+}
+
+/** Removes entries `drop` (indexes) from a container whose entries span `spans`. */
+function removeEntries(
+  { edits }: Editor,
+  container: Node,
+  spans: { start: number; end: number }[],
+  drop: number[],
+) {
+  if (drop.length === spans.length) {
+    edits.push({ start: container.start + 1, end: container.end - 1, text: "" });
+    return;
+  }
+  // Each run of dropped entries goes with the comma before it, or for a run at the start, the
+  // comma after it.
+  for (let a = 0; a < spans.length; a++) {
+    if (!drop.includes(a)) continue;
+    let b = a;
+    while (drop.includes(b + 1)) b++;
+    const [first, last, previous, next] = [spans[a], spans[b], spans[a - 1], spans[b + 1]];
+    if (previous && last) edits.push({ start: previous.end, end: last.end, text: "" });
+    else if (first && next) edits.push({ start: first.start, end: next.start, text: "" });
+    a = b;
+  }
+}
+
+function walkArray(ed: Editor, node: Node, items: Node[], from: unknown[], to: unknown[]) {
+  const last = items.at(-1);
+  // Items appended, or items taken out: each kept item stays where it is.
+  if (to.length >= from.length && from.every((item, i) => sameJson(item, to[i]))) {
+    addAfter(
+      ed,
+      node,
+      last,
+      to.slice(from.length).map((item) => layoutValue(ed, item, last, node)),
+    );
+    return true;
+  }
+  if (to.length < from.length) {
+    const drop: number[] = [];
+    let j = 0;
+    for (let i = 0; i < from.length; i++)
+      if (j < to.length && sameJson(from[i], to[j])) j++;
+      else drop.push(i);
+    if (j === to.length) {
+      removeEntries(ed, node, items, drop);
+      return true;
+    }
+  }
+  if (to.length === from.length && items.length === from.length)
+    return items.every((item, i) => walk(ed, item, from[i], to[i]));
+  replace(ed, node, to);
+  return true;
+}
+
+function walkObject(
+  ed: Editor,
+  node: Node,
+  members: NonNullable<Node["members"]>,
+  from: Record<string, unknown>,
+  to: Record<string, unknown>,
+) {
+  const drop = members.flatMap((member, i) => (member.key in to ? [] : [i]));
+  for (const member of members)
+    if (member.key in to && !walk(ed, member.value, from[member.key], to[member.key])) return false;
+  const spans = members.map((member) => ({ start: member.keyStart, end: member.value.end }));
+  const added = Object.keys(to).filter((key) => !(key in from));
+  // Members are appended; a new member that is not last in `to` would change the key order.
+  const order = Object.keys(to);
+  if (added.some((key, i) => order.indexOf(key) !== order.length - added.length + i)) return false;
+  const [first, lastMember] = [members[0], members.at(-1)];
+  if (first && lastMember && drop.length === members.length && added.length > 0) {
+    // Every member replaced: one edit, laid out like the first member was.
+    const lineBreak = multiline(ed, node) && startsLine(ed.text, first.keyStart);
+    ed.edits.push({
+      start: first.keyStart,
+      end: lastMember.value.end,
+      text: added
+        .map((key) => `${JSON.stringify(key)}: ${layoutValue(ed, to[key], first.value, node)}`)
+        .join(lineBreak ? `,${ed.layout.eol}${indentAt(ed.text, first.keyStart)}` : ", "),
+    });
+    return true;
+  }
+  if (drop.length > 0) removeEntries(ed, node, spans, drop);
+  const last = members.filter((_, i) => !drop.includes(i)).at(-1);
+  addAfter(
+    ed,
+    node,
+    last && { start: last.keyStart, end: last.value.end },
+    added.map((key) => `${JSON.stringify(key)}: ${layoutValue(ed, to[key], last?.value, node)}`),
+  );
+  return true;
+}
+
+/** Collects the edits that turn `from` into `to` inside `node`; false when it takes a rewrite. */
+function walk(ed: Editor, node: Node, from: unknown, to: unknown): boolean {
+  if (sameJson(from, to)) return true;
+  if (Array.isArray(from) && Array.isArray(to) && node.items)
+    return walkArray(ed, node, node.items, from, to);
+  if (isRecord(from) && isRecord(to) && node.members)
+    return walkObject(ed, node, node.members, from, to);
+  replace(ed, node, to);
+  return true;
+}
 
 /**
  * Edits `text`, which parses to `before`, so it parses to `after`. Returns undefined when it can't
@@ -65,12 +224,10 @@ export function editJsonText(
   after: unknown,
   notes: string[] = [],
 ): string | undefined {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const unit = text.match(/\n([ \t]+)\S/)?.[1] ?? "  ";
   const duplicates: string[] = [];
   let root: Node | undefined;
   try {
-    root = parse(text, duplicates);
+    root = offsets(text, duplicates);
   } catch (error) {
     if (error instanceof RangeError) return undefined;
     throw error;
@@ -83,161 +240,15 @@ export function editJsonText(
     );
     return undefined;
   }
-  /** The whitespace a line starts with, for the line holding `at`. */
-  const indentAt = (at: number) => {
-    const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-    return text.slice(lineStart).match(/^[ \t]*/)![0];
-  };
-  /** Whether `at` is the first thing on its line. */
-  const startsLine = (at: number) =>
-    /^[ \t]*$/.test(text.slice(text.lastIndexOf("\n", at - 1) + 1, at));
-  const multiline = (node: Node) => text.slice(node.start, node.end).includes("\n");
-  /** `value` as JSON on one line, spaced as people write it: `{ "a": 1 }`, `["x"]`. */
-  const inline = (value: unknown) =>
-    JSON.stringify(value, null, 1).replace(/\n\s*/g, " ").replace(/\[ /g, "[").replace(/ \]/g, "]");
-  /** `value` laid out on lines, continuing at `indent`. */
-  const block = (value: unknown, indent: string) =>
-    JSON.stringify(value, null, unit)
-      .split("\n")
-      .join(eol + indent);
-
-  const edits: Edit[] = [];
-  /** Where a new entry goes in `container`, after its last entry, laid out like it. */
-  const addAfter = (container: Node, last: Node | undefined, entries: string[]) => {
-    if (entries.length === 0) return true;
-    if (!last) {
-      // An empty container gets one entry per line.
-      const indent = indentAt(container.start);
-      edits.push({
-        start: container.start + 1,
-        end: container.end - 1,
-        text: `${eol}${entries.map((entry) => indent + unit + entry).join(`,${eol}`)}${eol}${indent}`,
-      });
-      return true;
-    }
-    const lineBreak = multiline(container) && startsLine(last.start);
-    const separator = lineBreak ? `,${eol}${indentAt(last.start)}` : ", ";
-    edits.push({
-      start: last.end,
-      end: last.end,
-      text: entries.map((e) => separator + e).join(""),
-    });
-    return true;
-  };
-  /** How a new value is written next to `sibling` (or in an empty container). */
-  const layout = (value: unknown, sibling: Node | undefined, container: Node) => {
-    const indent =
-      sibling && startsLine(sibling.start)
-        ? indentAt(sibling.start)
-        : indentAt(container.start) + unit;
-    // Beside a multi-line sibling, or alone in an empty container, an object or array gets lines.
-    const lines = sibling ? multiline(sibling) : isObject(value) || Array.isArray(value);
-    return lines ? block(value, indent) : inline(value);
-  };
-  const replace = (node: Node, value: unknown) => {
-    edits.push({
-      start: node.start,
-      end: node.end,
-      text: multiline(node) ? block(value, indentAt(node.start)) : inline(value),
-    });
-  };
-  /** Removes entries `drop` (indexes) from a container whose entries span `spans`. */
-  const removeEntries = (
-    container: Node,
-    spans: { start: number; end: number }[],
-    drop: number[],
-  ) => {
-    if (drop.length === spans.length) {
-      edits.push({ start: container.start + 1, end: container.end - 1, text: "" });
-      return;
-    }
-    // Each run of dropped entries goes with the comma before it, or for a run at the start, the
-    // comma after it.
-    for (let a = 0; a < spans.length; a++) {
-      if (!drop.includes(a)) continue;
-      let b = a;
-      while (drop.includes(b + 1)) b++;
-      if (a > 0) edits.push({ start: spans[a - 1]!.end, end: spans[b]!.end, text: "" });
-      else edits.push({ start: spans[0]!.start, end: spans[b + 1]!.start, text: "" });
-      a = b;
-    }
-  };
-
-  const walk = (node: Node, from: unknown, to: unknown): boolean => {
-    if (same(from, to)) return true;
-    if (Array.isArray(from) && Array.isArray(to) && node.items) {
-      const items = node.items;
-      // Items appended, or items taken out: each kept item stays where it is.
-      if (to.length >= from.length && from.every((item, i) => same(item, to[i]))) {
-        const added = to.slice(from.length);
-        return addAfter(
-          node,
-          items.at(-1),
-          added.map((item) => layout(item, items.at(-1), node)),
-        );
-      }
-      if (to.length < from.length) {
-        const drop: number[] = [];
-        let j = 0;
-        for (let i = 0; i < from.length; i++)
-          if (j < to.length && same(from[i], to[j])) j++;
-          else drop.push(i);
-        if (j === to.length) {
-          removeEntries(node, items, drop);
-          return true;
-        }
-      }
-      if (to.length === from.length && items.length === from.length)
-        return from.every((item, i) => walk(items[i]!, item, to[i]));
-      replace(node, to);
-      return true;
-    }
-    if (isObject(from) && isObject(to) && node.members) {
-      const members = node.members;
-      const drop = members.flatMap((member, i) => (member.key in to ? [] : [i]));
-      for (const member of members)
-        if (member.key in to && !walk(member.value, from[member.key], to[member.key])) return false;
-      const spans = members.map((member) => ({ start: member.keyStart, end: member.value.end }));
-      const added = Object.keys(to).filter((key) => !(key in from));
-      // Members are appended; a new member that is not last in `to` would change the key order.
-      const order = Object.keys(to);
-      if (added.some((key, i) => order.indexOf(key) !== order.length - added.length + i))
-        return false;
-      if (drop.length > 0 && drop.length === members.length && added.length > 0) {
-        // Every member replaced: one edit, laid out like the first member was.
-        const first = members[0]!;
-        const lineBreak = multiline(node) && startsLine(first.keyStart);
-        edits.push({
-          start: spans[0]!.start,
-          end: spans.at(-1)!.end,
-          text: added
-            .map((key) => `${JSON.stringify(key)}: ${layout(to[key], first.value, node)}`)
-            .join(lineBreak ? `,${eol}${indentAt(first.keyStart)}` : ", "),
-        });
-        return true;
-      }
-      if (drop.length > 0) removeEntries(node, spans, drop);
-      const last = members.filter((_, i) => !drop.includes(i)).at(-1);
-      return addAfter(
-        node,
-        last && { start: last.keyStart, end: last.value.end },
-        added.map((key) => {
-          const sibling = last?.value;
-          return `${JSON.stringify(key)}: ${layout(to[key], sibling, node)}`;
-        }),
-      );
-    }
-    replace(node, to);
-    return true;
-  };
-
-  if (!walk(root, before, after)) return undefined;
+  const ed: Editor = { text, layout: layoutOf(text), edits: [] };
+  if (!walk(ed, root, before, after)) return undefined;
   let out = text;
-  for (const edit of edits.sort((a, b) => b.start - a.start))
+  for (const edit of ed.edits.sort((a, b) => b.start - a.start))
     out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
   try {
-    return same(JSON.parse(out.replace(/^﻿/, "")), after) ? out : undefined;
+    return sameJson(JSON.parse(out.replace(/^﻿/, "")), after) ? out : undefined;
   } catch {
+    // An edit that broke the JSON: the caller writes the whole file instead.
     return undefined;
   }
 }

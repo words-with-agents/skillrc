@@ -240,6 +240,38 @@ describe("the sync engine under another program's name", () => {
     });
   });
 
+  it.each([{ copy: false }, { copy: true }])(
+    "reports a stale file link whose folder became a file, and keeps its record (copy: $copy)",
+    async ({ copy }) => {
+      const folder = join(root, "mine");
+      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
+      write(join(folder, "commands", "hello.md"), "hello\n");
+      const commands = join(home, ".fake", "commands");
+      const engine: SyncHost = {
+        ...host(() => current),
+        kinds: { fake: { home: () => join(home, ".fake"), commands: () => commands } },
+      };
+      let current = plan([
+        { ...local("mine", folder), files: { commands: { fake: "commands/*" } } },
+      ]);
+      const first = await sync(places, engine, { copy });
+      expect(first.ok, JSON.stringify(first.errors)).toBe(true);
+      const link = join(commands, "hello.md");
+      expect(existsSync(link)).toBe(true);
+
+      rmSync(commands, { recursive: true });
+      writeFileSync(commands, "not a folder\n");
+      current = plan([local("mine", folder)]);
+      const second = await sync(places, engine, { copy });
+
+      expect(
+        second.errors.some((error) => error.includes(join(".fake", "commands", "hello.md"))),
+      ).toBe(true);
+      const state = JSON.parse(readFileSync(join(places.state, "state.json"), "utf8"));
+      expect(Object.keys(state.links ?? {})).toContain(link);
+    },
+  );
+
   it("keeps a skill in a former folder while the folder that replaced it has no usable copy", async () => {
     const folder = join(root, "mine");
     write(join(folder, "skills", "blocked", "SKILL.md"), skillMd("blocked", "blocked body"));
@@ -1136,6 +1168,39 @@ it("keeps the previous index skill and state when staging times out", async () =
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps surviving Codex hook groups unchanged when their source is unavailable", async () => {
+  const folder = join(root, "definitions");
+  const codexHome = join(home, ".codex");
+  const file = join(codexHome, "hooks.json");
+  const group = (command: string) => ({ hooks: [{ type: "command", command }] });
+  const first = group("echo first");
+  const second = group("echo second");
+  const user = group("echo user");
+  write(join(folder, "codex.json"), JSON.stringify({ hooks: { SessionStart: [first, second] } }));
+  write(file, JSON.stringify({ hooks: { SessionStart: [user] } }));
+  const current = plan([
+    { ...local("defs", folder), files: { agentHooks: { codex: "codex.json" } } },
+  ]);
+  current.root.agents = ["codex"];
+  const engine: SyncHost = {
+    ...host(() => current),
+    targets: async () => [{ dir: target, agents: ["codex"] }],
+    kinds: { codex: { home: () => codexHome, agentHooks: { style: "file", file: () => file } } },
+  };
+  const mark = { [`x-hook-owner:${PROGRAM}`]: "defs" };
+  expect((await sync(places, engine)).ok).toBe(true);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+    hooks: { SessionStart: [user, { ...mark, ...first }, { ...mark, ...second }] },
+  });
+
+  const edited = JSON.stringify({ hooks: { SessionStart: [user, { ...mark, ...second }] } });
+  write(file, edited);
+  renameSync(folder, join(root, "unavailable"));
+  const report = await sync(places, engine);
+  expect(report.errors).toEqual([`defs: ${folder} does not exist`]);
+  expect(readFileSync(file, "utf8")).toBe(edited);
 });
 
 it("does not write a Claude plugin unless the host enables it", async () => {

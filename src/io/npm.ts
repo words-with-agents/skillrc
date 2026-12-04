@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
+import { errorMessage } from "./errors.ts";
 import { isRecord } from "./fs.ts";
 import { envName, type Places } from "fleethosts/places";
 import { extractStripped, gunzipCapped, readTgz } from "./tar.ts";
@@ -48,7 +49,7 @@ async function readCapped(
   response: Response,
   label: string,
   onChunk: () => void = () => {},
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > TARBALL_LIMIT)
     throw new Error(`${label}: the tarball is too large (${declared} bytes)`);
@@ -73,7 +74,7 @@ const NO_BODY = new Set([101, 103, 204, 205, 304]);
  * its lock, forever. `<PROGRAM>_FETCH_WAIT_MS` shortens the wait for an answer or the next bytes,
  * for tests.
  */
-export function fetchLimits(places: Places) {
+function fetchLimits(places: Places) {
   const set = Number(process.env[envName(places, "FETCH_WAIT_MS")]);
   const waitMs = set > 0 && set < 30_000 ? set : 30_000;
   return {
@@ -140,7 +141,7 @@ export function createCappedFetch(
     const signals = [stop.signal, source, ...(callerSignal ? [callerSignal] : [])];
     const total = after(limits.totalMs, `took more than ${limits.totalMs / 60_000} minutes`);
     let idle = after(limits.answerMs, `did not answer in ${limits.answerMs / 1000} s`);
-    let body: Uint8Array | null = null;
+    let body: Uint8Array<ArrayBuffer> | null = null;
     let response: Response;
     try {
       response = await original(input, { ...init, signal: AbortSignal.any(signals) });
@@ -160,7 +161,7 @@ export function createCappedFetch(
         ? why
         : source.aborted
           ? `the source's downloads took more than ${limits.sourceMs / 60_000} minutes`
-          : (error as Error).message;
+          : errorMessage(error);
       refused.push(`${url}: ${message}`);
       throw why || source.aborted ? new Error(`${url} ${message}`) : error;
     } finally {
@@ -168,7 +169,7 @@ export function createCappedFetch(
       clearTimeout(idle);
       release();
     }
-    const capped = new Response(body as Uint8Array<ArrayBuffer> | null, {
+    const capped = new Response(body, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
@@ -321,7 +322,7 @@ export async function fetchNpm(
   try {
     files = readTgz(places, bytes);
   } catch (error) {
-    throw new Error(`npm ${name}@${version}: ${(error as Error).message}`);
+    throw new Error(`npm ${name}@${version}: ${errorMessage(error)}`);
   }
   const temp = `${dir}.${process.pid}.tmp`;
   rmSync(temp, { recursive: true, force: true });

@@ -84,10 +84,14 @@ export function whereabouts(): Whereabouts {
   if (process.platform === "linux") {
     try {
       boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
-    } catch {}
+    } catch {
+      // No boot id in a sandbox that hides it: the boot time stands in.
+    }
     try {
       ns = readlinkSync("/proc/self/ns/pid");
-    } catch {}
+    } catch {
+      // No pid namespace link (hidden, or an old kernel): the lock then compares hosts only.
+    }
   }
   return {
     host: hostname(),
@@ -144,10 +148,18 @@ function windowsStartedAt(pid: number): number | undefined {
 }
 
 /** A CIM datetime, `yyyymmddHHMMSS.ffffff±UUU`, in milliseconds since the epoch. */
-export function cimDate(text: string): number | undefined {
+function cimDate(text: string): number | undefined {
   const match = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.(\d{6})([+-])(\d{3})$/.exec(text);
   if (!match) return undefined;
-  const [year, month, day, hour, minute, second, micro, sign, offset] = match.slice(1);
-  const local = Date.UTC(+year!, +month! - 1, +day!, +hour!, +minute!, +second!, +micro! / 1000);
+  const [, year, month, day, hour, minute, second, micro, sign, offset] = match;
+  const local = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+    Number(micro) / 1000,
+  );
   return local - (sign === "-" ? -1 : 1) * Number(offset) * 60_000;
 }

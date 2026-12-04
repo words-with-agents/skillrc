@@ -1,16 +1,8 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UserError } from "./errors.ts";
 import { execSignal, git, GitError } from "fleethosts/exec";
-import { isRecord, isRunning, readJsonOrNothing, sha256, writeJson } from "./fs.ts";
+import { isRecord, isRunning, readJsonOrNothing, samePath, sha256, writeJson } from "./fs.ts";
 import { checkoutProblem, GIT_FOLDER, nameKey } from "./names.ts";
 import type { Places } from "fleethosts/places";
 
@@ -79,8 +71,10 @@ export interface CachedClone {
 export function collisions(paths: readonly string[]): Collision[] {
   const parts = paths.map((path) => path.split("/").map((part) => Buffer.from(part)));
   const byFolder = (a: Buffer[], b: Buffer[]) => {
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const order = Buffer.compare(a[i]!, b[i]!);
+    for (const [i, left] of a.entries()) {
+      const right = b[i];
+      if (right === undefined) break;
+      const order = Buffer.compare(left, right);
       if (order !== 0) return order;
     }
     return a.length - b.length;
@@ -112,8 +106,8 @@ export function refusals(paths: readonly string[]): Refusal[] {
   const found = new Map<string, string>();
   for (const path of paths) {
     const parts = path.split("/");
-    for (let i = 0; i < parts.length; i++) {
-      const problem = checkoutProblem(parts[i]!);
+    for (const [i, part] of parts.entries()) {
+      const problem = checkoutProblem(part);
       if (!problem) continue;
       found.set(parts.slice(0, i + 1).join("/"), problem);
       break;
@@ -259,9 +253,9 @@ function markedCommit(marker: string): Marker | undefined {
     return undefined;
   return {
     commit: raw.commit,
-    collisions: raw.collisions as Collision[],
-    refused: Array.isArray(raw.refused) ? (raw.refused as Refusal[]) : [],
-    submodules: Array.isArray(raw.submodules) ? (raw.submodules as string[]) : [],
+    collisions: raw.collisions,
+    refused: Array.isArray(raw.refused) ? raw.refused : [],
+    submodules: Array.isArray(raw.submodules) ? raw.submodules : [],
     // Trees written before the field left them out on every system.
     skipsRefused: typeof raw.skipsRefused === "boolean" ? raw.skipsRefused : true,
   };
@@ -525,12 +519,8 @@ async function usable(repo: string, runGit: typeof git): Promise<boolean> {
   if (run.code === null && !run.timedOut) throw new GitError(["rev-parse"], run);
   const gitDir = run.code === 0 ? run.stdout.trim() : undefined;
   if (gitDir === undefined) return false;
-  // The native realpath expands Windows 8.3 names (RUNNER~1), which git prints in full.
-  const real = (path: string) => {
-    const resolved = realpathSync.native(path);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
-  return real(gitDir) === real(repo);
+  // samePath reads Windows 8.3 names (RUNNER~1) as the full names git prints.
+  return samePath(gitDir, repo);
 }
 
 /** Splits `<repo>//<path>` (as in `github:org/repo//team.json`) into the repository and the file. */

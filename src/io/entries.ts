@@ -16,7 +16,7 @@
 //   C            ≠ hash(C)           none, or ≠ C     hold (edited here: neither overwritten nor pruned)
 //
 // Deleting a held entry by hand lets the next sync write the manifest's value.
-import { sha256 } from "./fs.ts";
+import { dict, sha256 } from "./fs.ts";
 
 /** What the program wrote: the file, the entry's key in it, and the hash of the value. */
 export interface EntryRecord {
@@ -35,10 +35,11 @@ export function canonicalJson(value: unknown): string {
     if (typeof item === "bigint") return { $bigint: item.toString() };
     if (typeof item === "number" && !Number.isFinite(item)) return { $number: String(item) };
     if (typeof item !== "object" || item === null || Array.isArray(item)) return item;
-    const sorted = Object.create(null) as Record<string, unknown>;
-    for (const key of Object.keys(item).sort())
-      sorted[key] = (item as Record<string, unknown>)[key];
-    return sorted;
+    return dict(
+      Object.keys(item)
+        .sort()
+        .map((key) => [key, Reflect.get(item, key)]),
+    );
   });
 }
 

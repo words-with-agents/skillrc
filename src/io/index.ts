@@ -17,7 +17,7 @@ export {
   hashValue,
   sameValue,
 } from "./entries.ts";
-export { UserError } from "./errors.ts";
+export { errorMessage, errorText, UserError } from "./errors.ts";
 export {
   changedFiles,
   changedModes,
@@ -35,6 +35,7 @@ export {
   isMergeScratch,
   isRecord,
   isRunning,
+  isStringList,
   jsonErrorAt,
   JsonFileError,
   jsonTempWriter,
@@ -56,12 +57,14 @@ export {
   replaceDir,
   replaceUnchanged,
   resolvedHashes,
+  samePath,
   sameTree,
   sha256,
   SKILL_LIMITS,
   skillBudget,
   SkillTooLargeError,
   tempOwner,
+  withoutBom,
   writeJson,
 } from "./fs.ts";
 export {
@@ -88,16 +91,15 @@ export {
 } from "./glob.ts";
 export { expandPath, tildify, xdgDir } from "./home.ts";
 export { editJsonText } from "./jsonedit.ts";
+export { sameJson } from "./jsontext.ts";
 export {
   type DesiredLink,
-  errorText,
   linkTarget,
   linkTargetDir,
   makeLink,
   readTargetManifest,
   recordFile,
   removeLink,
-  samePath,
   type TargetReport,
 } from "./linker.ts";
 export {
