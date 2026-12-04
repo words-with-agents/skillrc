@@ -23,7 +23,7 @@ import {
   UserError,
   valueAt,
 } from "../../io/index.ts";
-import { mcpEntries, type McpAgent, type McpEntry } from "../../definitions/index.ts";
+import { isMcpAgent, mcpEntries, type McpAgent, type McpEntry } from "../../definitions/index.ts";
 import {
   type FileEntry,
   findFileItems,
@@ -47,7 +47,6 @@ import {
   type Definitions,
   type EntrySource,
   emptyReport,
-  isMcpAgent,
   Ledger,
   reportEdit,
   writes,

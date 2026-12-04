@@ -16,8 +16,6 @@ import {
   type HookEvents,
   HookFileError,
   hookMark,
-  type McpAgent,
-  MCP_AGENTS,
   McpFileError,
   type McpServer,
   parseHookFile,
@@ -103,9 +101,6 @@ function perAgent<T>(make: () => T): Record<HookDefAgent, T> {
 
 const isHookDefAgent = (agent: string): agent is HookDefAgent =>
   HOOK_DEF_AGENTS.some((known) => known === agent);
-
-export const isMcpAgent = (agent: string | undefined): agent is McpAgent =>
-  MCP_AGENTS.some((known) => known === agent);
 
 /** The first source to name a server keeps it; a later one is shadowed. */
 function claim(defs: Definitions, name: string, source: string, server?: McpServer) {

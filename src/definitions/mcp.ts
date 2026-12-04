@@ -130,7 +130,7 @@ const templates = (map: Record<string, string>, field: string) =>
     ),
   );
 
-const isMcpAgent = (value: unknown): value is McpAgent =>
+export const isMcpAgent = (value: unknown): value is McpAgent =>
   MCP_AGENTS.some((agent) => agent === value);
 
 function parseAgents(places: Places, value: unknown): McpAgent[] | undefined {
