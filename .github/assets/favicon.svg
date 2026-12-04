@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="t">
+<title id="t">skillrc</title>
+<style>.i{fill:#1c1c1a}.a{fill:#7c3aed}@media (prefers-color-scheme:dark){.i{fill:#ececea}.a{fill:#a78bfa}}</style>
+<clipPath id="sail"><path d="M7 27V3Q23 14 26 27Z"/></clipPath>
+<g clip-path="url(#sail)"><rect class="i" width="32" height="10.4"/><rect class="i" y="12.2" width="32" height="6.6"/><rect class="a" y="20.6" width="32" height="6.4"/></g>
+<rect class="i" x="4" y="28.5" width="24" height="2.6" rx="1.3"/>
+</svg>
