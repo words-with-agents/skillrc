@@ -61,7 +61,7 @@ export const filesOnly = (source: VendoredSource, state: SourceState) =>
   !!source.files ||
   (Object.keys(state.skills).length === 0 &&
     Object.values(state.files ?? {}).some(
-      (kind) => !!kind && Object.keys(kind.items).length + Object.keys(kind.pending).length > 0,
+      (kind) => Object.keys(kind.items).length + Object.keys(kind.pending).length > 0,
     ));
 
 export const gitDiscovery = (source: GitSource) =>

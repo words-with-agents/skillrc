@@ -46,6 +46,7 @@ function hookSlots(
   records: readonly (OwnedEntry | undefined)[],
 ) {
   const slots = new Map<number, number>();
+  // Entries without a slot: written before slots (2026-11-22) by the first releases of the program built on this, and matched by hash.
   const legacy: number[] = [];
   for (const index of indices) {
     const item = list[index];

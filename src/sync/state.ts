@@ -124,7 +124,7 @@ export interface State {
   /** MCP records outside the current config file, grouped by file and then entry id. */
   otherMcpEntries?: Record<string, Record<string, OwnedEntry>>;
   otherHookEntries?: Record<string, Record<string, OwnedEntry>>;
-  /** Legacy records without a known base directory, kept out of reconciliation. */
+  /** Records without a known base directory, which the first releases of the program built on this wrote (until 2026-11-30); kept out of reconciliation. */
   unresolvedOwnership?: Ownership;
 }
 

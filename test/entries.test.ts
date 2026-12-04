@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  canonicalJson,
-  decideEntry,
-  type EntryRecord,
-  hashValue,
-  sameValue,
-} from "../src/io/entries.ts";
+import { decideEntry, type EntryRecord, hashValue, sameValue } from "../src/io/entries.ts";
 
 const file = "/home/u/.claude.json";
 const key = "mcpServers.github";
@@ -20,7 +14,13 @@ describe("canonical hashing", () => {
       hashValue({ b: { d: [1, 2], c: 2 }, a: 1 }),
     );
     expect(sameValue([1, 2], [2, 1])).toBe(false);
-    expect(canonicalJson({ b: 1, a: { d: 1, c: 2 } })).toBe('{"a":{"c":2,"d":1},"b":1}');
+  });
+
+  it("keeps the digests of stored ownership hashes: keys sorted ascending at every depth", () => {
+    // sha256 of `{"a":{"c":2,"d":1},"b":1}`, the canonical form records already hold.
+    expect(hashValue({ b: 1, a: { d: 1, c: 2 } })).toBe(
+      "b6cb1b7b79793877cd08cdf90d45801fe9e7b1deb2e0738b2b72024e339a277c",
+    );
   });
 
   it("tells values apart that JSON would collapse", () => {

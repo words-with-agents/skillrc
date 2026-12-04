@@ -86,8 +86,7 @@ export interface TargetReport {
 /**
  * The links the program made in `dir`. A record that does not parse reads as empty, with a
  * warning: links it can't prove it made are then never pruned, only re-recorded when they point
- * where the program would link anyway. Where its record is missing, the record of
- * `places.formerProgram` is read, when that is set.
+ * where the program would link anyway.
  */
 export function readTargetManifest(
   places: Places,
@@ -96,13 +95,8 @@ export function readTargetManifest(
 ): TargetManifest {
   let raw: unknown;
   const own = join(dir, recordFile(places));
-  const former =
-    places.formerProgram === undefined
-      ? undefined
-      : join(dir, recordFile({ program: places.formerProgram }));
-  const file = former !== undefined && !existsSync(own) && existsSync(former) ? former : own;
   try {
-    raw = readJson(file);
+    raw = readJson(own);
   } catch (error) {
     if (!(error instanceof JsonFileError)) throw error;
     warnings.push(
@@ -434,7 +428,7 @@ export function linkTargetDir(
  * `dir/name` as the folder lists it. On a disk that ignores case or Unicode normalization (macOS,
  * Windows), the skill `Mine` finds the folder `mine`, and a message should name the folder.
  */
-export function listedPath(dir: string, name: string): string {
+function listedPath(dir: string, name: string): string {
   let entries: string[];
   try {
     entries = readdirSync(dir);

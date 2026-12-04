@@ -199,7 +199,6 @@ export async function checkForks(
       continue;
     let files: string[] = [];
     let tree = FORK_TREE_VERSION;
-    let legacyTree: string | undefined;
     // Without a base, nothing is known to be in common, so every upstream file counts as changed.
     if (fork.base === undefined || !head.commit.startsWith(fork.base.toLowerCase()))
       try {
@@ -211,8 +210,6 @@ export async function checkForks(
         const contentChanges = changedFiles(base ? hashDir(places, base) : {}, upstream);
         files = [...new Set([...contentChanges, ...modeChanges])].sort();
         tree += sha256(JSON.stringify([upstream, modes]));
-        if (base === undefined || modeChanges.length === 0)
-          legacyTree = sha256(JSON.stringify(upstream));
       } catch {
         couldNotTell(name, "could not compare the upstream skill with the recorded base");
         continue;
@@ -224,10 +221,7 @@ export async function checkForks(
       files,
     };
     // Said once for each new upstream version of the skill, not on every sync.
-    if (
-      files.length > 0 &&
-      (!known || known.base !== fork.base || (known.tree !== tree && known.tree !== legacyTree))
-    )
+    if (files.length > 0 && (!known || known.base !== fork.base || known.tree !== tree))
       updates.push({ source: head.source, skill: name, files });
   }
   return { updates, warnings };

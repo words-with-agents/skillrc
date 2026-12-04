@@ -15,16 +15,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
-  ConfigEditError,
   editConfigFile,
-  editConfigText,
   type KeyEdit,
   lockFile,
-  parseConfigText,
   readConfigFile,
   valueAt,
 } from "../src/io/configfile.ts";
 import { places } from "./places.ts";
+
+// The text-level edit and parse are private to the module; these run them through a temp file.
+const editConfigText = (text: string, edits: KeyEdit[], format: "json" | "jsonc") => {
+  const file = join(tempDir(), `config.${format}`);
+  writeFileSync(file, text);
+  const result = editConfigFile(places(), file, () => edits);
+  if (result.error) throw new Error(result.error);
+  return read(file);
+};
+const parseConfigText = (text: string, format: "json" | "jsonc") => {
+  const file = join(tempDir(), `config.${format}`);
+  writeFileSync(file, text);
+  return readConfigFile(file).root;
+};
 
 const isWindows = process.platform === "win32";
 const dirs: string[] = [];
@@ -202,7 +213,7 @@ describe("editConfigText", () => {
   });
 
   it("refuses comments in JSON, a repeated key, a non-object on the path, and a non-object root", () => {
-    expect(() => editConfigText(`{ // c\n}`, [set("a", 1)], "json")).toThrow(ConfigEditError);
+    expect(() => editConfigText(`{ // c\n}`, [set("a", 1)], "json")).toThrow(/is not valid JSON/);
     expect(() =>
       editConfigText(`{"mcpServers": {"a": 1}, "mcpServers": {}}`, [set("a", 1)], "json"),
     ).toThrow(/repeats the key "mcpServers"/);

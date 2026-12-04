@@ -667,7 +667,7 @@ export function tempOwner(): string {
 }
 
 /** The temporary file `writeJson` writes `path` through. */
-export function jsonTemp(path: string, pid = process.pid): string {
+function jsonTemp(path: string, pid = process.pid): string {
   return `${path}.${tempOwner()}.${pid}.${crypto().randomBytes(6).toString("hex")}.tmp`;
 }
 

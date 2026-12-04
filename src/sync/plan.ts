@@ -217,8 +217,6 @@ export interface SyncHost {
   hookEnv?(hook: Hook, changed: string): Record<string, string>;
   /** Publishes host-specific state under the lock before report.run and hub posting. Not run in previews. */
   beforeReport?(plan: Plan, signal: AbortSignal): Promise<void>;
-  /** An optional compatibility alias for the program version; cannot replace a report field. */
-  legacyVersionKey?: string;
   /** The command messages tell the user to run, such as the program's name. */
   command: string;
   version: string;

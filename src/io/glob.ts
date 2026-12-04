@@ -144,9 +144,6 @@ export function globFilter(glob: string, label = "glob"): (path: string) => bool
   };
 }
 
-/** Paths and globs compare in Unicode NFC: macOS lists names in NFD, keyboards type NFC. */
-export const matchesGlob = (path: string, glob: string) => globFilter(glob)(path);
-
 /** The folder part of a glob before its first wildcard: `skills/*` gives `skills`. */
 export function globBase(glob: string): string {
   const parts = glob.split("/");

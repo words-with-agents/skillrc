@@ -148,7 +148,7 @@ async function pruneFormerTarget(
     let forgot = false;
     for (const [name, record] of Object.entries(manifest.links)) {
       const path = join(dir, name);
-      let stagedNow = false;
+      const staged = { now: false };
       try {
         const kept = await keep(name);
         if (kept && !record.pruneAside) continue;
@@ -223,7 +223,7 @@ async function pruneFormerTarget(
             const links = { ...manifest.links, [name]: { ...record, pruneAside: folder } };
             writeJson(file, { ...manifest, links });
             record.pruneAside = folder;
-            stagedNow = true;
+            staged.now = true;
           };
           if (dryRun) wouldRemove(path, true);
           else if (!removeFormerCopy(places, path, record.hashes, staging)) {
@@ -240,7 +240,7 @@ async function pruneFormerTarget(
         forgot = true;
       } catch (error) {
         // The copy is back under its name unless the cleanup is incomplete.
-        if (stagedNow && !(error instanceof PartialPruneError)) {
+        if (staged.now && !(error instanceof PartialPruneError)) {
           delete record.pruneAside;
           forgot = true;
         }
