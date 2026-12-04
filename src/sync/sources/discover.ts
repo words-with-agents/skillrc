@@ -496,7 +496,7 @@ export async function discoverInPlace(
     // `escapingSkills` judges only the folders `skills` accepted.
     const realRoot = realpathSync(root);
     const leaves = (path: string, rel: string) => {
-      if (follow || source.kind !== "clone") return false;
+      if (follow) return false;
       let real: string;
       try {
         real = realpathSync(path);

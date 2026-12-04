@@ -122,7 +122,8 @@ function psStartedAt(pid: number): number | undefined {
   if (!match) return undefined;
   const [days = 0, hours = 0, minutes = 0, seconds = 0] = match
     .slice(1)
-    .map((part) => Number(part ?? 0));
+    // A group the pattern skipped is undefined, though `slice` types it as a string.
+    .map((part: string | undefined) => Number(part ?? 0));
   return Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 

@@ -356,7 +356,7 @@ export function inPlaceFiles(
     if (source.kind !== "local") continue;
     for (const name of Object.keys(before)) if (!now[name]) out.changed.push(itemPath(name));
     if (Object.keys(now).length > 0)
-      (state.files ??= {})[kind] = { items: now, pending: state.files?.[kind]?.pending ?? dict() };
+      (state.files ??= {})[kind] = { items: now, pending: state.files[kind]?.pending ?? dict() };
     else if (state.files) {
       delete state.files[kind];
       if (Object.keys(state.files).length === 0) delete state.files;

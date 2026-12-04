@@ -191,7 +191,7 @@ export function copyableSkill(
   const one = skillBudget();
   let files = 0;
   let bytes = 0;
-  let folderLinks = false;
+  const seen = { folderLinks: false };
   const measure = (current: string, rel: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name);
@@ -205,7 +205,7 @@ export function copyableSkill(
         } catch {
           continue;
         }
-        if (target.isDirectory()) folderLinks = true;
+        if (target.isDirectory()) seen.folderLinks = true;
         // `skills` copies a link to a file as that file, so each link counts as one.
         else if (target.isFile()) {
           one.file(target.size);
@@ -222,7 +222,7 @@ export function copyableSkill(
   };
   try {
     measure(dir, "");
-    if (!folderLinks) return admit(dir, files, bytes);
+    if (!seen.folderLinks) return admit(dir, files, bytes);
     const copy = join(staging, "fanned-from", name);
     const again = copyResolved(places, dir, copy, dir)
       .filter((link) => link.reason === "again")
