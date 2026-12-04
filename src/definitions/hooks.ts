@@ -10,7 +10,16 @@
 //     `hooks` in ~/.cursor/hooks.json, each marked as the program's.
 // No hook is trusted on the user's behalf: Codex asks for each new or changed one in /hooks.
 import type { Places } from "fleethosts/places";
-import { dict, isRecord, jsonErrorAt, segmentProblem } from "../io/index.ts";
+import {
+  dict,
+  errorMessage,
+  isRecord,
+  isStringList,
+  jsonErrorAt,
+  sameJson,
+  segmentProblem,
+  withoutBom,
+} from "../io/index.ts";
 
 /** Agents whose hooks are synced. */
 export const HOOK_DEF_AGENTS = ["claude-code", "codex", "grok", "gemini-cli", "cursor"] as const;
@@ -194,7 +203,7 @@ const FORMATS: Record<HookDefAgent, Format> = {
       if (
         limit !== undefined &&
         limit !== null &&
-        !(Number.isSafeInteger(limit) && (limit as number) >= 0)
+        !(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0)
       )
         throw new Error(`${at} has "additionalContextLimit" that isn't a whole number from 0`);
       if (input !== undefined && !(isRecord(input) && tomlValue(input)))
@@ -319,7 +328,7 @@ const FORMATS: Record<HookDefAgent, Format> = {
       if (
         limit !== undefined &&
         limit !== null &&
-        !(Number.isInteger(limit) && (limit as number) > 0)
+        !(typeof limit === "number" && Number.isInteger(limit) && limit > 0)
       )
         throw new Error(`${at} has "loop_limit" that isn't a positive integer or null`);
     },
@@ -359,9 +368,11 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
   const unknown = Object.keys(handler).filter((key) => !fields.includes(key));
   if (unknown.length > 0)
     throw new Error(`${at} has ${quoted(unknown)}, which a "${type}" hook doesn't take here`);
-  for (const field of REQUIRED[type] ?? [])
-    if (typeof handler[field] !== "string" || (handler[field] as string).trim() === "")
+  for (const field of REQUIRED[type] ?? []) {
+    const value = handler[field];
+    if (typeof value !== "string" || value.trim() === "")
       throw new Error(`${at} needs "${field}", a non-empty string`);
+  }
   const timeout = handler.timeout;
   if (
     timeout !== undefined &&
@@ -373,10 +384,7 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
     throw new Error(
       `${at} has "timeout" that isn't a number of ${format.timeoutUnit ?? "seconds"}`,
     );
-  if (
-    handler.args !== undefined &&
-    (!Array.isArray(handler.args) || handler.args.some((arg) => typeof arg !== "string"))
-  )
+  if (handler.args !== undefined && !isStringList(handler.args))
     throw new Error(`${at} has "args" that isn't a list of strings`);
   for (const map of ["env", "headers"])
     if (
@@ -386,6 +394,7 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
     )
       throw new Error(`${at} has "${map}" that isn't an object of strings`);
   format.check?.(handler, at);
+  // Cursor's handlers may omit `type`, which `defaultType` stands for.
   return handler as HookHandlerDef;
 }
 
@@ -399,19 +408,17 @@ function checkGroup(format: Format, group: unknown, at: string): HookGroup {
     );
   if (group.sequential !== undefined && typeof group.sequential !== "boolean")
     throw new Error(`${at} has "sequential" that isn't true or false`);
-  const matcher = group.matcher;
-  const isList =
-    format.matcherList &&
-    Array.isArray(matcher) &&
-    matcher.every((name) => typeof name === "string");
-  if (matcher !== undefined && typeof matcher !== "string" && !isList)
+  const named = group.matcher;
+  const matcher =
+    typeof named === "string" || (format.matcherList && isStringList(named)) ? named : undefined;
+  if (named !== undefined && matcher === undefined)
     throw new Error(
       `${at} has a "matcher" that isn't a string${format.matcherList ? " or a list of names" : ""}`,
     );
   if (!Array.isArray(group.hooks) || group.hooks.length === 0)
     throw new Error(`${at} needs "hooks", a non-empty list`);
   return {
-    ...(matcher === undefined ? {} : { matcher: matcher as string | string[] }),
+    ...(matcher === undefined ? {} : { matcher }),
     ...(group.sequential === undefined ? {} : { sequential: group.sequential }),
     hooks: group.hooks.map((handler, index) =>
       checkHandler(format, handler, `${at}.hooks[${index}]`),
@@ -432,7 +439,7 @@ export function parseHookFile(
   const format = FORMATS[agent];
   let json: unknown;
   try {
-    json = JSON.parse(text.replace(/^﻿/, ""));
+    json = JSON.parse(withoutBom(text));
   } catch (error) {
     throw new HookFileError(`${file} is not valid JSON${jsonErrorAt(error)}`);
   }
@@ -444,9 +451,10 @@ export function parseHookFile(
       throw new Error(
         `has ${quoted(unknown)} at the top; ${agent} takes ${quoted(["hooks", ...format.top])}`,
       );
+    const { version } = json;
     if (
-      json.version !== undefined &&
-      !(Number.isInteger(json.version) && (json.version as number) >= 1)
+      version !== undefined &&
+      !(typeof version === "number" && Number.isInteger(version) && version >= 1)
     )
       throw new Error(`has "version" that isn't a positive integer`);
     const events = dict<HookItem[]>();
@@ -465,7 +473,7 @@ export function parseHookFile(
     }
     return events;
   } catch (error) {
-    throw new HookFileError(`${file} ${(error as Error).message}`);
+    throw new HookFileError(`${file} ${errorMessage(error)}`);
   }
 }
 
@@ -474,11 +482,15 @@ export function hookNameProblem(name: string): string | undefined {
   return segmentProblem(name) ?? (/\s/.test(name) ? "contains a space" : undefined);
 }
 
+/** The entries of `definitions` in name order. */
+const byName = <T>(definitions: Record<string, T>) =>
+  Object.entries(definitions).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
 /** The groups of several definitions as one event map, in name order. */
 function merged(definitions: Record<string, HookEvents>): HookEvents {
   const events = dict<HookItem[]>();
-  for (const name of Object.keys(definitions).sort())
-    for (const [event, groups] of Object.entries(definitions[name]!))
+  for (const [, definition] of byName(definitions))
+    for (const [event, groups] of Object.entries(definition))
       events[event] = [...(events[event] ?? []), ...groups];
   return events;
 }
@@ -593,8 +605,6 @@ const ownerOf = (mark: string, group: unknown) =>
     ? group[mark]
     : undefined;
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-
 /**
  * Codex's hooks.json with the program's groups set to `desired` (definitions by name). Codex records
  * each hook's approval under `<file>:<event>:<group index>:<handler index>` with a hash of the hook
@@ -615,42 +625,42 @@ export function codexHooksWith(
   desired: Record<string, HookEvents>,
   ordinals?: ReadonlyMap<string, ReadonlyMap<number, number>>,
 ): CodexHooks {
-  if (
-    current !== undefined &&
-    (!isRecord(current) || (current.hooks !== undefined && !isRecord(current.hooks)))
-  )
+  const root = isRecord(current) ? current : undefined;
+  const currentHooks = root?.hooks;
+  if ((current !== undefined && !root) || (currentHooks !== undefined && !isRecord(currentHooks)))
     throw new HookFileError(`Codex's hooks.json must be an object with a "hooks" object`);
   const mark = hookMark(places);
-  const file = dict<unknown>(Object.entries(current ?? {}));
-  const before = dict<unknown>(Object.entries((current?.hooks as Record<string, unknown>) ?? {}));
+  const file = dict<unknown>(Object.entries(root ?? {}));
+  const before = dict<unknown>(isRecord(currentHooks) ? Object.entries(currentHooks) : []);
   const hooks = dict<unknown>(Object.entries(before));
-  const names = Object.keys(desired).sort();
+  const named = byName(desired);
   const events = new Set(Object.keys(before));
-  for (const name of names) for (const event of Object.keys(desired[name]!)) events.add(event);
+  for (const [, definition] of named)
+    for (const event of Object.keys(definition)) events.add(event);
   const slots: CodexSlot[] = [];
   const review: CodexSlot[] = [];
   for (const event of events) {
     const existing = before[event];
     if (existing !== undefined && !Array.isArray(existing))
       throw new HookFileError(`Codex's hooks.json has "${event}" that isn't a list of groups`);
-    const groups: unknown[] = [...((existing as unknown[] | undefined) ?? [])];
+    const groups: unknown[] = Array.isArray(existing) ? [...existing] : [];
     const wanted = new Map(
-      names.map((name) => [
+      named.map(([name, definition]) => [
         name,
-        (desired[name]![event] ?? []).map((group) => ({ [mark]: name, ...group })),
+        (definition[event] ?? []).map((group) => ({ [mark]: name, ...group })),
       ]),
     );
     const seen = new Map<string, Set<number>>();
     groups.forEach((group, index) => {
       const owner = ownerOf(mark, group);
       if (owner === undefined) return;
-      if (!seen.has(owner)) seen.set(owner, new Set());
-      const used = seen.get(owner)!;
+      const used = seen.get(owner) ?? new Set<number>();
+      seen.set(owner, used);
       const nth = ordinals?.get(event)?.get(index) ?? used.size;
       used.add(nth);
       const next = wanted.get(owner)?.[nth];
       if (next === undefined) groups[index] = placeholder(mark);
-      else if (!same(group, next)) {
+      else if (!sameJson(group, next)) {
         groups[index] = next;
         review.push({ name: owner, event, index });
       }
@@ -659,7 +669,7 @@ export function codexHooksWith(
       // A new group goes after the definition's last one, so its groups keep their order.
       let after = groups.findLastIndex((group) => ownerOf(mark, group) === name);
       for (const [nth, group] of list.entries()) {
-        if (!group || seen.get(name)?.has(nth)) continue;
+        if (seen.get(name)?.has(nth)) continue;
         let index = groups.findIndex((slot, i) => i > after && isPlaceholder(mark, slot));
         if (index === -1) index = groups.push(group) - 1;
         else groups[index] = group;
@@ -674,10 +684,10 @@ export function codexHooksWith(
     });
     // An event left with no groups goes, unless the file had it empty.
     if (groups.length > 0) hooks[event] = groups;
-    else if (existing !== undefined && (existing as unknown[]).length > 0) delete hooks[event];
+    else if (Array.isArray(existing) && existing.length > 0) delete hooks[event];
   }
-  if (current?.hooks !== undefined || Object.keys(hooks).length > 0) file.hooks = hooks;
-  const changed = !same(current ?? {}, file);
+  if (currentHooks !== undefined || Object.keys(hooks).length > 0) file.hooks = hooks;
+  const changed = !sameJson(root ?? {}, file);
   review.sort((a, b) => (a.event === b.event ? a.index - b.index : a.event < b.event ? -1 : 1));
   return { file, changed, slots, review };
 }

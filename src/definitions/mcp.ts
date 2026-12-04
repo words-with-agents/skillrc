@@ -5,7 +5,14 @@
 // Secrets are never distributed: a value that may hold one is written as `${VAR}`, and each agent
 // gets the reference in its own syntax, so it reads the variable from its environment.
 import type { Places } from "fleethosts/places";
-import { dict, isRecord, jsonErrorAt } from "../io/index.ts";
+import {
+  dict,
+  errorMessage,
+  isRecord,
+  isStringList,
+  jsonErrorAt,
+  withoutBom,
+} from "../io/index.ts";
 
 /** Agents that MCP servers are written for. */
 export const MCP_AGENTS = [
@@ -100,7 +107,7 @@ const hasReference = (template: Template) => template.some((part) => typeof part
 
 /** The variable a template is made of, when it is exactly one reference and nothing else. */
 export const wholeReference = (template: Template): string | undefined =>
-  template.length === 1 && typeof template[0] !== "string" ? template[0]!.env : undefined;
+  template.length === 1 && typeof template[0] === "object" ? template[0].env : undefined;
 
 const STDIO_KEYS = new Set(["type", "command", "args", "env", "cwd", "agents"]);
 const REMOTE_KEYS = new Set(["type", "url", "headers", "agents"]);
@@ -108,9 +115,12 @@ const REMOTE_KEYS = new Set(["type", "url", "headers", "agents"]);
 function stringMap(value: unknown, field: string): Record<string, string> {
   if (value === undefined) return {};
   if (!isRecord(value)) throw new Error(`"${field}" must be an object of strings`);
-  for (const [key, item] of Object.entries(value))
+  const strings = dict<string>();
+  for (const [key, item] of Object.entries(value)) {
     if (typeof item !== "string") throw new Error(`"${field}.${key}" must be a string`);
-  return value as Record<string, string>;
+    strings[key] = item;
+  }
+  return strings;
 }
 
 const templates = (map: Record<string, string>, field: string) =>
@@ -120,16 +130,22 @@ const templates = (map: Record<string, string>, field: string) =>
     ),
   );
 
+const isMcpAgent = (value: unknown): value is McpAgent =>
+  MCP_AGENTS.some((agent) => agent === value);
+
 function parseAgents(places: Places, value: unknown): McpAgent[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length === 0)
     throw new Error(`"agents" must be a non-empty list of agent ids`);
-  for (const agent of value)
-    if (!MCP_AGENTS.includes(agent as McpAgent))
+  const agents: McpAgent[] = [];
+  for (const agent of value) {
+    if (!isMcpAgent(agent))
       throw new Error(
         `"agents" names ${JSON.stringify(agent)}, which ${places.program} writes no MCP servers for; use ${MCP_AGENTS.join(", ")}`,
       );
-  return [...new Set(value as McpAgent[])];
+    agents.push(agent);
+  }
+  return [...new Set(agents)];
 }
 
 /** One server from the file, or an error that says what to fix. */
@@ -151,11 +167,8 @@ function parseServer(places: Places, value: unknown): McpServer {
       );
     if (typeof value.command !== "string" || value.command.trim() === "")
       throw new Error(`"command" must be a non-empty string`);
-    if (
-      value.args !== undefined &&
-      (!Array.isArray(value.args) || value.args.some((arg) => typeof arg !== "string"))
-    )
-      throw new Error(`"args" must be a list of strings`);
+    const args = value.args === undefined ? [] : value.args;
+    if (!isStringList(args)) throw new Error(`"args" must be a list of strings`);
     if (value.cwd !== undefined && typeof value.cwd !== "string")
       throw new Error(`"cwd" must be a string`);
     const env = templates(stringMap(value.env, "env"), "env");
@@ -167,9 +180,7 @@ function parseServer(places: Places, value: unknown): McpServer {
     return {
       transport: "stdio",
       command: parseTemplate(value.command, "its command"),
-      args: ((value.args as string[] | undefined) ?? []).map((arg) =>
-        parseTemplate(arg, "its args"),
-      ),
+      args: args.map((arg) => parseTemplate(arg, "its args")),
       env,
       ...(value.cwd === undefined ? {} : { cwd: parseTemplate(value.cwd, "its cwd") }),
       ...(agents ? { agents } : {}),
@@ -204,7 +215,7 @@ function parseServer(places: Places, value: unknown): McpServer {
 export function parseMcpFile(places: Places, text: string, file = "the MCP file"): McpDefinitions {
   let json: unknown;
   try {
-    json = JSON.parse(text.replace(/^﻿/, ""));
+    json = JSON.parse(withoutBom(text));
   } catch (error) {
     throw new McpFileError(`${file} is not valid JSON${jsonErrorAt(error)}`);
   }
@@ -223,7 +234,7 @@ export function parseMcpFile(places: Places, text: string, file = "the MCP file"
     } catch (error) {
       problems.push({
         server: name,
-        message: `${file}: server "${name}" ${(error as Error).message}`,
+        message: `${file}: server "${name}" ${errorMessage(error)}`,
       });
     }
   }
@@ -420,12 +431,13 @@ function codex(server: McpServer): McpEntry {
     const envHeaders = dict<string>();
     for (const [header, value] of Object.entries(server.headers)) {
       const whole = wholeReference(value);
+      const [scheme, token] = value;
       const bearer =
         header.toLowerCase() === "authorization" &&
         value.length === 2 &&
-        value[0] === "Bearer " &&
-        typeof value[1] !== "string"
-          ? value[1]!.env
+        scheme === "Bearer " &&
+        typeof token === "object"
+          ? token.env
           : undefined;
       if (bearer) entry.bearer_token_env_var = bearer;
       else if (whole) envHeaders[header] = whole;
