@@ -144,7 +144,7 @@ function windowsStartedAt(pid: number): number | undefined {
 }
 
 /** A CIM datetime, `yyyymmddHHMMSS.ffffff±UUU`, in milliseconds since the epoch. */
-export function cimDate(text: string): number | undefined {
+function cimDate(text: string): number | undefined {
   const match = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.(\d{6})([+-])(\d{3})$/.exec(text);
   if (!match) return undefined;
   const [year, month, day, hour, minute, second, micro, sign, offset] = match.slice(1);

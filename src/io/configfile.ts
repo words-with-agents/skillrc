@@ -50,7 +50,7 @@ export interface KeyEdit {
 export class ConfigEditError extends Error {}
 
 /** JSONC for a `.jsonc` file, else JSON. */
-export const formatOf = (file: string): ConfigFormat =>
+const formatOf = (file: string): ConfigFormat =>
   file.endsWith(".jsonc") ? "jsonc" : "json";
 
 /**
@@ -419,7 +419,7 @@ export function replaceIfUnchanged(
  * How old a lock folder may be before it was left by a process that died. proper-lockfile, which
  * Claude Code uses, refreshes its lock's mtime every 5 s and takes one 10 s old as stale.
  */
-export const LOCK_STALE_MS = 10_000;
+const LOCK_STALE_MS = 10_000;
 
 /**
  * Takes `<file>.lock`, a folder as proper-lockfile makes, which mkdir creates or fails on in one

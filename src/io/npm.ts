@@ -73,7 +73,7 @@ const NO_BODY = new Set([101, 103, 204, 205, 304]);
  * its lock, forever. `<PROGRAM>_FETCH_WAIT_MS` shortens the wait for an answer or the next bytes,
  * for tests.
  */
-export function fetchLimits(places: Places) {
+function fetchLimits(places: Places) {
   const set = Number(process.env[envName(places, "FETCH_WAIT_MS")]);
   const waitMs = set > 0 && set < 30_000 ? set : 30_000;
   return {

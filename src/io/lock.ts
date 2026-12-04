@@ -124,7 +124,7 @@ function elsewhere(holder: LockHolder, here: Whereabouts): string | undefined {
  * namespace, so a lock taken elsewhere (two containers or two machines sharing HOME) is held until
  * it is too old.
  */
-export function staleBecause(places: Places, holder: LockHolder): string | undefined {
+function staleBecause(places: Places, holder: LockHolder): string | undefined {
   if (holder.empty && Math.abs(Date.now() - holder.at) < EMPTY_GRACE_MS) return undefined;
   const here = whereabouts();
   const { pid } = holder;

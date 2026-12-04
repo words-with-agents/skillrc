@@ -5,7 +5,7 @@ import { Parser, type ReadEntry } from "tar";
 import type { Places } from "fleethosts/places";
 
 /** A relative `/`-separated path that stays inside the folder it is extracted to, or undefined. */
-export function safeRelativePath(raw: string): string | undefined {
+function safeRelativePath(raw: string): string | undefined {
   if (
     !raw ||
     raw.includes("\0") ||
