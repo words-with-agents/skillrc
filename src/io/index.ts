@@ -91,6 +91,7 @@ export {
 } from "./glob.ts";
 export { expandPath, tildify, xdgDir } from "./home.ts";
 export { editJsonText } from "./jsonedit.ts";
+export { sameJson } from "./jsontext.ts";
 export {
   type DesiredLink,
   linkTarget,

@@ -119,4 +119,19 @@ describe("editJsonText", () => {
       `{\n\t"forks": { "c": 3 },\n\t"agents": ["codex"]\n}\n`,
     );
   });
+
+  it("keeps a string that holds brackets and line breaks as it is when an array is appended to", () => {
+    const text = `{\n  "notes": ["[ a ]"]\n}\n`;
+    expect(
+      edit(text, (raw) => {
+        raw.notes = [...(raw.notes as unknown[]), "[ b ]\nc"];
+      }),
+    ).toBe(`{\n  "notes": ["[ a ]", "[ b ]\\nc"]\n}\n`);
+  });
+
+  it("lays a new member out with the file's lone-CR line ends", () => {
+    const text = `{\r  "a": 1\r}\r`;
+    const out = editJsonText(text, { a: 1 }, { a: 1, b: { c: 2 } });
+    expect(out).toBe(`{\r  "a": 1,\r  "b": { "c": 2 }\r}\r`);
+  });
 });

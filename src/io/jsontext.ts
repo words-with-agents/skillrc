@@ -3,6 +3,9 @@
 // of a jsonc-parser tree.
 import type { Node } from "jsonc-parser";
 
+/** Whether two values print the same JSON, key order included, which the editors keep. */
+export const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /** The file's line ending: the first one it uses. */
 export const eolOf = (text: string) => /\r\n?|\n/.exec(text)?.[0] ?? "\n";
 
