@@ -35,6 +35,7 @@ export {
   isMergeScratch,
   isRecord,
   isRunning,
+  isStringList,
   jsonErrorAt,
   JsonFileError,
   jsonTempWriter,
@@ -56,12 +57,14 @@ export {
   replaceDir,
   replaceUnchanged,
   resolvedHashes,
+  samePath,
   sameTree,
   sha256,
   SKILL_LIMITS,
   skillBudget,
   SkillTooLargeError,
   tempOwner,
+  withoutBom,
   writeJson,
 } from "./fs.ts";
 export {
@@ -96,7 +99,6 @@ export {
   readTargetManifest,
   recordFile,
   removeLink,
-  samePath,
   type TargetReport,
 } from "./linker.ts";
 export {

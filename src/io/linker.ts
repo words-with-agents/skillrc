@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -31,6 +30,7 @@ import {
   renameFolder,
   resolvedExecutables,
   resolvedHashes,
+  samePath,
   sameTree,
   writeJson,
 } from "./fs.ts";
@@ -145,24 +145,6 @@ export function linkTarget(path: string): string {
   return resolve(dirname(path), stripLongPrefix(readlinkSync(path)));
 }
 
-/**
- * The same folder, also when one path reaches it another way: a Windows 8.3 name
- * (C:\Users\RUNNER~1), a subst drive or a link. A path that does not exist compares as written.
- */
-export function samePath(a: string, b: string): boolean {
-  const same = (x: string, y: string) =>
-    process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
-  if (same(resolve(a), resolve(b))) return true;
-  const real = (path: string) => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return resolve(path);
-    }
-  };
-  return same(real(a), real(b));
-}
-
 /** Removes a link without touching what it points to. */
 export function removeLink(path: string) {
   try {
@@ -212,158 +194,161 @@ const DROPPED = {
   again: "to a folder the copy holds already",
 } as const;
 
+/** What linking one folder reads and records as it goes. */
+interface Linking {
+  places: Places;
+  dir: string;
+  copy: boolean;
+  dryRun: boolean;
+  report: TargetReport;
+  manifest: TargetManifest;
+  /** The skills to link, by name, without those whose name no folder can have. */
+  wanted: Map<string, DesiredLink>;
+}
+
+const failed = ({ report, dir }: Linking, name: string, error: unknown) =>
+  report.errors.push(`${tildify(join(dir, name))}: ${errorText(error)}`);
+
 /**
- * Makes each folder hold exactly one link per desired skill. Only links recorded in the folder's
- * manifest are replaced or pruned; hand-made folders and foreign links stay, with a warning.
+ * Makes sure `dir` can hold links, creating it unless this is a dry run. Otherwise says why not in
+ * `report` and returns undefined; else whether the folder existed.
  */
-export function linkTargetDir(
+function openDir(
   places: Places,
   dir: string,
-  desired: readonly DesiredLink[],
-  { copy = false, dryRun = false }: { copy?: boolean; dryRun?: boolean } = {},
-): TargetReport {
-  const report: TargetReport = {
-    dir,
-    created: [],
-    replaced: [],
-    removed: [],
-    foreign: [],
-    warnings: [],
-    errors: [],
-  };
+  dryRun: boolean,
+  report: TargetReport,
+): { existed: boolean } | undefined {
   const stat = lstat(dir);
   if (stat?.isSymbolicLink()) {
     report.skipped = `${tildify(dir)} is a link to ${tildify(linkTarget(dir))}; run \`${places.program} init\` to give it one link per skill`;
-    return report;
+    return undefined;
   }
   if (stat && !stat.isDirectory()) {
     report.skipped = `${tildify(dir)} is not a folder`;
-    return report;
+    return undefined;
   }
   try {
     if (!stat && !dryRun) mkdirSync(dir, { recursive: true });
     if (stat) accessSync(dir, constants.W_OK);
   } catch (error) {
     report.errors.push(`${tildify(dir)}: ${errorText(error)}; its skills were not linked`);
-    return report;
+    return undefined;
   }
-  const manifest = readTargetManifest(places, dir, report.warnings);
-  try {
-    if (stat && !dryRun) recoverRenames(dir, new Set(Object.keys(manifest.links)));
-  } catch (error) {
-    report.warnings.push(`${tildify(dir)}: ${errorText(error)}`);
-  }
-  const failed = (name: string, error: unknown) =>
-    report.errors.push(`${tildify(join(dir, name))}: ${errorText(error)}`);
-  const wanted = new Map<string, DesiredLink>();
-  for (const link of desired) {
-    const problem = segmentProblem(link.name);
-    if (problem) report.warnings.push(`skipped the skill "${link.name}": its name ${problem}`);
-    else wanted.set(link.name, link);
-  }
-  const write = (name: string, link: DesiredLink, replacing: boolean) => {
-    const path = join(dir, name);
-    if (!dryRun) {
-      if (replacing) {
-        const existing = lstat(path);
-        if (existing?.isSymbolicLink()) removeLink(path);
-        else rmSync(path, { recursive: true, force: true });
-      }
-      const { kind, dropped } = makeLink(places, link, path, copy);
-      for (const left of dropped)
-        report.warnings.push(
-          `${tildify(join(link.target, left.path))} links ${DROPPED[left.reason]}, so the copy in ${tildify(path)} leaves it out`,
-        );
-      manifest.links[name] = {
-        target: link.target,
-        kind,
-        source: link.source,
-        ...(kind === "copy"
-          ? { hashes: hashDir(places, path), ...(link.root ? { root: link.root } : {}) }
-          : {}),
-      };
-    }
-    (replacing ? report.replaced : report.created).push(name);
-  };
+  return { existed: stat !== undefined };
+}
 
-  // A skill renamed only in case or Unicode form (alpha to Alpha) keeps its entry here, renamed.
+/** Makes `name` hold the link, replacing what the program made there before when `replacing`. */
+function writeLink(linking: Linking, name: string, link: DesiredLink, replacing: boolean) {
+  const { places, dir, copy, dryRun, report, manifest } = linking;
+  const path = join(dir, name);
+  if (!dryRun) {
+    if (replacing) {
+      if (lstat(path)?.isSymbolicLink()) removeLink(path);
+      else rmSync(path, { recursive: true, force: true });
+    }
+    const { kind, dropped } = makeLink(places, link, path, copy);
+    for (const left of dropped)
+      report.warnings.push(
+        `${tildify(join(link.target, left.path))} links ${DROPPED[left.reason]}, so the copy in ${tildify(path)} leaves it out`,
+      );
+    manifest.links[name] = {
+      target: link.target,
+      kind,
+      source: link.source,
+      ...(kind === "copy"
+        ? { hashes: hashDir(places, path), ...(link.root ? { root: link.root } : {}) }
+        : {}),
+    };
+  }
+  (replacing ? report.replaced : report.created).push(name);
+}
+
+/** A skill renamed only in case or Unicode form (alpha to Alpha) keeps its entry, renamed. */
+function renameRecorded(linking: Linking) {
+  const { dir, dryRun, manifest, wanted } = linking;
   for (const link of wanted.values()) {
     if (manifest.links[link.name]) continue;
-    const old = Object.keys(manifest.links).find(
-      (name) => !wanted.has(name) && nameKey(name) === nameKey(link.name),
+    const old = Object.entries(manifest.links).find(
+      ([name]) => !wanted.has(name) && nameKey(name) === nameKey(link.name),
     );
     if (old === undefined) continue;
+    const [oldName, record] = old;
     try {
-      if (!dryRun && lstat(join(dir, old)) && !renameFolder(join(dir, old), join(dir, link.name)))
-        continue;
-      manifest.links[link.name] = manifest.links[old]!;
-      delete manifest.links[old];
-    } catch (error) {
-      failed(old, error);
-    }
-  }
-  for (const link of wanted.values()) {
-    try {
-      linkOne(link);
-    } catch (error) {
-      failed(link.name, error);
-    }
-  }
-  function linkOne(link: DesiredLink) {
-    const path = join(dir, link.name);
-    const current = lstat(path);
-    const record = manifest.links[link.name];
-    if (!current) {
-      write(link.name, link, false);
-      return;
-    }
-    if (current.isSymbolicLink()) {
-      const pointsTo = linkTarget(path);
-      if (samePath(pointsTo, link.target) && !copy) {
-        if (!record && !dryRun)
-          manifest.links[link.name] = {
-            target: link.target,
-            kind: process.platform === "win32" ? "junction" : "symlink",
-            source: link.source,
-          };
-        if (record) record.source = link.source;
-        return;
-      }
-      if (record && record.kind !== "copy") write(link.name, link, true);
-      else {
-        report.foreign.push(link.name);
-        report.warnings.push(
-          `${tildify(listedPath(dir, link.name))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(dir, link.name)}`,
-        );
-      }
-      return;
-    }
-    if (current.isDirectory() && record?.kind === "copy") {
-      const now = hashDir(places, path);
-      if (record.hashes && !sameTree(now, record.hashes)) {
-        report.warnings.push(
-          `${tildify(path)} is a copy with local edits, and ${link.name} changed too since it was copied, so it is not refreshed and other agents show ${link.name} without these edits; copy them into ${tildify(link.target)} and delete this copy to make the agents agree`,
-        );
-        return;
-      }
-      const fresh = resolvedHashes(places, link.target, link.root);
       if (
-        !copy ||
-        !sameTree(now, fresh) ||
-        !samePath(record.target, link.target) ||
-        record.root !== link.root ||
-        changedModes(executables(places, path), resolvedExecutables(places, link.target, link.root))
-          .length > 0
+        !dryRun &&
+        lstat(join(dir, oldName)) &&
+        !renameFolder(join(dir, oldName), join(dir, link.name))
       )
-        write(link.name, link, true);
+        continue;
+      manifest.links[link.name] = record;
+      delete manifest.links[oldName];
+    } catch (error) {
+      failed(linking, oldName, error);
+    }
+  }
+}
+
+/** Brings `link.name` in line with the link, leaving what the program did not make. */
+function linkOne(linking: Linking, link: DesiredLink) {
+  const { places, dir, copy, dryRun, report, manifest } = linking;
+  const path = join(dir, link.name);
+  const current = lstat(path);
+  const record = manifest.links[link.name];
+  if (!current) {
+    writeLink(linking, link.name, link, false);
+    return;
+  }
+  if (current.isSymbolicLink()) {
+    const pointsTo = linkTarget(path);
+    if (samePath(pointsTo, link.target) && !copy) {
+      if (!record && !dryRun)
+        manifest.links[link.name] = {
+          target: link.target,
+          kind: process.platform === "win32" ? "junction" : "symlink",
+          source: link.source,
+        };
+      if (record) record.source = link.source;
       return;
     }
-    report.foreign.push(link.name);
-    report.warnings.push(
-      `${tildify(listedPath(dir, link.name))} is a ${current.isDirectory() ? "folder" : "file"} ${places.program} did not make, so it stays${sameFolderNote(dir, link.name)}`,
-    );
+    if (record && record.kind !== "copy") writeLink(linking, link.name, link, true);
+    else {
+      report.foreign.push(link.name);
+      report.warnings.push(
+        `${tildify(listedPath(dir, link.name))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(dir, link.name)}`,
+      );
+    }
+    return;
   }
+  if (current.isDirectory() && record?.kind === "copy") {
+    const now = hashDir(places, path);
+    if (record.hashes && !sameTree(now, record.hashes)) {
+      report.warnings.push(
+        `${tildify(path)} is a copy with local edits, and ${link.name} changed too since it was copied, so it is not refreshed and other agents show ${link.name} without these edits; copy them into ${tildify(link.target)} and delete this copy to make the agents agree`,
+      );
+      return;
+    }
+    const fresh = resolvedHashes(places, link.target, link.root);
+    if (
+      !copy ||
+      !sameTree(now, fresh) ||
+      !samePath(record.target, link.target) ||
+      record.root !== link.root ||
+      changedModes(executables(places, path), resolvedExecutables(places, link.target, link.root))
+        .length > 0
+    )
+      writeLink(linking, link.name, link, true);
+    return;
+  }
+  report.foreign.push(link.name);
+  report.warnings.push(
+    `${tildify(listedPath(dir, link.name))} is a ${current.isDirectory() ? "folder" : "file"} ${places.program} did not make, so it stays${sameFolderNote(dir, link.name)}`,
+  );
+}
 
+/** Removes the links the program made for skills that are no longer wanted. */
+function pruneUnwanted(linking: Linking) {
+  const { places, dir, dryRun, report, manifest, wanted } = linking;
   for (const [name, record] of Object.entries(manifest.links)) {
     if (wanted.has(name)) continue;
     const path = join(dir, name);
@@ -388,13 +373,58 @@ export function linkTargetDir(
       if (!dryRun) delete manifest.links[name];
     } catch (error) {
       // Still recorded, so the next run tries again.
-      failed(name, error);
+      failed(linking, name, error);
     }
   }
+}
+
+/**
+ * Makes each folder hold exactly one link per desired skill. Only links recorded in the folder's
+ * manifest are replaced or pruned; hand-made folders and foreign links stay, with a warning.
+ */
+export function linkTargetDir(
+  places: Places,
+  dir: string,
+  desired: readonly DesiredLink[],
+  { copy = false, dryRun = false }: { copy?: boolean; dryRun?: boolean } = {},
+): TargetReport {
+  const report: TargetReport = {
+    dir,
+    created: [],
+    replaced: [],
+    removed: [],
+    foreign: [],
+    warnings: [],
+    errors: [],
+  };
+  const opened = openDir(places, dir, dryRun, report);
+  if (!opened) return report;
+  const manifest = readTargetManifest(places, dir, report.warnings);
+  try {
+    if (opened.existed && !dryRun) recoverRenames(dir, new Set(Object.keys(manifest.links)));
+  } catch (error) {
+    report.warnings.push(`${tildify(dir)}: ${errorText(error)}`);
+  }
+  const wanted = new Map<string, DesiredLink>();
+  for (const link of desired) {
+    const problem = segmentProblem(link.name);
+    if (problem) report.warnings.push(`skipped the skill "${link.name}": its name ${problem}`);
+    else wanted.set(link.name, link);
+  }
+  const linking: Linking = { places, dir, copy, dryRun, report, manifest, wanted };
+  renameRecorded(linking);
+  for (const link of wanted.values()) {
+    try {
+      linkOne(linking, link);
+    } catch (error) {
+      failed(linking, link.name, error);
+    }
+  }
+  pruneUnwanted(linking);
   try {
     if (!dryRun && existsSync(dir)) writeJson(join(dir, recordFile(places)), manifest);
   } catch (error) {
-    failed(recordFile(places), error);
+    failed(linking, recordFile(places), error);
   }
   return report;
 }
