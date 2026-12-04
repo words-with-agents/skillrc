@@ -101,7 +101,7 @@ function perAgent<T>(make: () => T): Record<HookDefAgent, T> {
   };
 }
 
-export const isHookDefAgent = (agent: string): agent is HookDefAgent =>
+const isHookDefAgent = (agent: string): agent is HookDefAgent =>
   HOOK_DEF_AGENTS.some((known) => known === agent);
 
 export const isMcpAgent = (agent: string | undefined): agent is McpAgent =>
