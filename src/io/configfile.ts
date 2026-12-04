@@ -24,8 +24,19 @@ import { dirname } from "node:path";
 // By the package name; see jsonedit.ts.
 import { applyEdits, type Edit, type Node, type ParseError, parseTree } from "jsonc-parser";
 import { sameValue } from "./entries.ts";
-import { dict, isErrno, isRecord, lstat } from "./fs.ts";
+import { errorMessage } from "./errors.ts";
+import { dict, isErrno, isRecord, lstat, withoutBom } from "./fs.ts";
 import { tildify } from "./home.ts";
+import {
+  block,
+  indentAt,
+  inline,
+  type Layout,
+  layoutOf,
+  lineStart,
+  memberParts,
+  startsLine,
+} from "./jsontext.ts";
 import type { Places } from "fleethosts/places";
 
 export type ConfigFormat = "json" | "jsonc";
@@ -50,8 +61,7 @@ export interface KeyEdit {
 export class ConfigEditError extends Error {}
 
 /** JSONC for a `.jsonc` file, else JSON. */
-const formatOf = (file: string): ConfigFormat =>
-  file.endsWith(".jsonc") ? "jsonc" : "json";
+const formatOf = (file: string): ConfigFormat => (file.endsWith(".jsonc") ? "jsonc" : "json");
 
 /**
  * The offset tree of `text`, whose root must be an object. JSON allows neither comments nor
@@ -79,20 +89,26 @@ function treeOf(text: string, format: ConfigFormat): Node {
   return root;
 }
 
-/** The value a tree holds, every object a `dict` so no key reaches Object.prototype. */
-function valueOf(node: Node): unknown {
-  if (node.type === "array") return (node.children ?? []).map(valueOf);
-  if (node.type !== "object") return node.value;
+/** The members of an object node as `dict`, every value read through `valueOf`. */
+function objectValue(node: Node): Record<string, unknown> {
   return dict(
-    (node.children ?? []).map(({ children }) => [children![0]!.value, valueOf(children![1]!)]),
+    (node.children ?? []).map((member) => {
+      const [key, value] = memberParts(member);
+      return [key.value, valueOf(value)];
+    }),
   );
 }
 
-const withoutBom = (text: string) => (text.startsWith("﻿") ? text.slice(1) : text);
+/** The value a tree holds, every object a `dict` so no key reaches Object.prototype. */
+function valueOf(node: Node): unknown {
+  if (node.type === "array") return (node.children ?? []).map(valueOf);
+  if (node.type === "object") return objectValue(node);
+  return node.value;
+}
 
 /** The object `text` holds. Throws ConfigEditError when it does not parse or is not an object. */
 export function parseConfigText(text: string, format: ConfigFormat): Record<string, unknown> {
-  return valueOf(treeOf(withoutBom(text), format)) as Record<string, unknown>;
+  return objectValue(treeOf(withoutBom(text), format));
 }
 
 /** The value at `path` in `root`, or undefined when any key on the way is missing. */
@@ -108,15 +124,16 @@ export function valueAt(root: unknown, path: KeyPath): unknown {
 /** `root` with `value` at `path`, or without the key when `value` is undefined. */
 function withValue(root: Record<string, unknown>, path: KeyPath, value: unknown) {
   const [key, ...rest] = path;
+  if (key === undefined) throw new ConfigEditError("an edit needs a key");
   const copy = dict(Object.entries(root));
   if (rest.length === 0) {
-    if (value === undefined) delete copy[key!];
-    else copy[key!] = value;
+    if (value === undefined) delete copy[key];
+    else copy[key] = value;
     return copy;
   }
-  const child = copy[key!];
-  if (isRecord(child)) copy[key!] = withValue(child, rest, value);
-  else if (value !== undefined) copy[key!] = withValue(dict(), rest, value);
+  const child = copy[key];
+  if (isRecord(child)) copy[key] = withValue(child, rest, value);
+  else if (value !== undefined) copy[key] = withValue(dict(), rest, value);
   return copy;
 }
 
@@ -140,154 +157,205 @@ function withItem(
 const nest = (path: KeyPath, value: unknown): unknown =>
   path.reduceRight<unknown>((inner, key) => dict([[key, inner]]), value);
 
+/** The text an edit is placed in, and how that text is laid out. */
+interface Place extends Layout {
+  text: string;
+}
+
+const endOf = (node: Node) => node.offset + node.length;
+
+/** The first line break at or after `from`. */
+function nextLineBreak(text: string, from: number) {
+  const lineBreak = /\r\n?|\n/g;
+  lineBreak.lastIndex = from;
+  return lineBreak.exec(text);
+}
+
+/** Past spaces and comments from `from`, and past line breaks too when `lines`. */
+function skip({ text }: Place, from: number, lines: boolean) {
+  let at = from;
+  for (;;) {
+    const c = text[at];
+    if (c === " " || c === "\t" || (lines && (c === "\n" || c === "\r"))) at++;
+    else if (c === "/" && text[at + 1] === "/") {
+      at = nextLineBreak(text, at)?.index ?? text.length;
+    } else if (c === "/" && text[at + 1] === "*") {
+      const end = text.indexOf("*/", at + 2) + 2;
+      if (!lines && /[\r\n]/.test(text.slice(at, end))) return at;
+      at = end;
+    } else return at;
+  }
+}
+
+/** The offset of the comma after `node`, if one follows it. */
+function commaAfter(place: Place, node: Node) {
+  const at = skip(place, endOf(node), true);
+  return place.text[at] === "," ? at : undefined;
+}
+
+/** `text` as a list item, or as member `key` of an object. */
+const entryOf = (key: string | undefined, text: string) =>
+  key === undefined ? text : `${JSON.stringify(key)}: ${text}`;
+
+/** Adds `item` to an object or list that holds no member: nothing, or only comments. */
+function insertFirst(place: Place, object: Node, key: string | undefined, item: unknown): Edit[] {
+  const { text, eol, unit } = place;
+  const close = endOf(object) - 1;
+  const indent = indentAt(text, object.offset);
+  const entry = entryOf(key, block(item, indent + unit, place));
+  const inner = text.slice(object.offset + 1, close);
+  if (/^\s*$/.test(inner))
+    return [
+      {
+        offset: object.offset + 1,
+        length: inner.length,
+        content: `${eol}${indent}${unit}${entry}${eol}${indent}`,
+      },
+    ];
+  // Only comments inside: the entry goes after them.
+  if (startsLine(text, close))
+    return [
+      { offset: lineStart(text, close), length: 0, content: `${indent}${unit}${entry}${eol}` },
+    ];
+  return [{ offset: close, length: 0, content: `${eol}${indent}${unit}${entry}${eol}${indent}` }];
+}
+
+/** Adds `item` after `last`, the last member of an object or list. */
+function insertAfter(place: Place, last: Node, key: string | undefined, item: unknown): Edit[] {
+  const { text, eol } = place;
+  const comma = commaAfter(place, last);
+  const end = comma === undefined ? endOf(last) : comma + 1;
+  if (!startsLine(text, last.offset)) {
+    const entry = entryOf(key, inline(item));
+    return [{ offset: end, length: 0, content: comma === undefined ? `, ${entry}` : ` ${entry},` }];
+  }
+  // On a line of its own, after a comment that trails the last member.
+  const indent = indentAt(text, last.offset);
+  const at = skip(place, end, false);
+  const entry = `${eol}${indent}${entryOf(key, block(item, indent, place))}${comma === undefined ? "" : ","}`;
+  if (comma !== undefined) return [{ offset: at, length: 0, content: entry }];
+  if (at === end) return [{ offset: end, length: 0, content: `,${entry}` }];
+  return [
+    { offset: end, length: 0, content: "," },
+    { offset: at, length: 0, content: entry },
+  ];
+}
+
+/** Adds `item` after the last entry of `object`, as member `key`, or of a list when no key. */
+function insertMember(place: Place, object: Node, key: string | undefined, item: unknown): Edit[] {
+  const last = object.children?.at(-1);
+  return last ? insertAfter(place, last, key, item) : insertFirst(place, object, key, item);
+}
+
+/** Removes `member` from `object`, or an item from a list. */
+function removeMember(place: Place, object: Node, member: Node): Edit[] {
+  const { text } = place;
+  const members = object.children ?? [];
+  const index = members.indexOf(member);
+  const start = member.offset;
+  const end = endOf(member);
+  const comma = commaAfter(place, member);
+  const previous = members[index - 1];
+  const previousComma = previous && commaAfter(place, previous);
+  const close = endOf(object) - 1;
+  if (members.length === 1) {
+    const rest =
+      text.slice(object.offset + 1, start) +
+      text.slice(comma === undefined ? end : comma + 1, close);
+    if (/^\s*$/.test(rest))
+      return [{ offset: object.offset + 1, length: close - object.offset - 1, content: "" }];
+  }
+  if (startsLine(text, start)) {
+    // A member on lines of its own goes with them, and with a comment that trails it.
+    let stop = skip(place, comma === undefined ? end : comma + 1, false);
+    if (stop === text.length || text[stop] === "\n" || text[stop] === "\r") {
+      if (text[stop] === "\r") stop++;
+      if (text[stop] === "\n") stop++;
+      const first = lineStart(text, start);
+      const edits: Edit[] = [{ offset: first, length: stop - first, content: "" }];
+      // The last member: the comma before it goes too.
+      if (comma === undefined && previousComma !== undefined)
+        edits.push({ offset: previousComma, length: 1, content: "" });
+      return edits;
+    }
+  }
+  const next = members[index + 1];
+  if (next && comma === end && /^\s*$/.test(text.slice(comma + 1, next.offset)))
+    return [{ offset: start, length: next.offset - start, content: "" }];
+  const delimiter = comma ?? previousComma;
+  if (comma === end) return [{ offset: start, length: end + 1 - start, content: "" }];
+  if (
+    comma === undefined &&
+    previousComma !== undefined &&
+    /^\s*$/.test(text.slice(previousComma + 1, start))
+  )
+    return [{ offset: previousComma, length: end - previousComma, content: "" }];
+  const edits = [{ offset: start, length: end - start, content: "" }];
+  if (delimiter !== undefined) edits.push({ offset: delimiter, length: 1, content: "" });
+  return edits;
+}
+
+/** Puts `value` in the list `list` before its item `at`, after a comment that trails the item before. */
+function insertBefore(place: Place, list: Node, index: number, at: Node, value: unknown): Edit {
+  const { text, eol } = place;
+  const previous = list.children?.[index - 1];
+  const comma = previous && commaAfter(place, previous);
+  let boundary = (comma ?? list.offset) + 1;
+  const firstNonSpace = () => {
+    const gap = text.slice(boundary, at.offset);
+    return boundary + gap.length - gap.trimStart().length;
+  };
+  if (previous) {
+    const trivia = firstNonSpace();
+    if (
+      text.startsWith("//", trivia) &&
+      lineStart(text, trivia) === lineStart(text, endOf(previous))
+    ) {
+      const end = nextLineBreak(text, trivia);
+      if (end) boundary = end.index + end[0].length;
+    }
+  }
+  const offset = firstNonSpace();
+  const indent = indentAt(text, offset);
+  const content = startsLine(text, offset)
+    ? `${block(value, indent, place)},${eol}${indent}`
+    : `${inline(value)}, `;
+  return { offset, length: 0, content };
+}
+
+/** `text` with the item `index` of the list `list` (named `where`) set, removed or inserted. */
+function editListItem(
+  place: Place,
+  list: Node,
+  where: string,
+  { index, value, insert }: { index: number; value: unknown; insert?: boolean },
+): string {
+  const { text } = place;
+  if (list.type !== "array") throw new ConfigEditError(`${where} is not a list`);
+  const items = list.children ?? [];
+  const at = items[index];
+  if (value === undefined) return at ? applyEdits(text, removeMember(place, list, at)) : text;
+  if (at && insert) return applyEdits(text, [insertBefore(place, list, index, at, value)]);
+  if (at) {
+    const content = block(value, indentAt(text, at.offset), place);
+    return applyEdits(text, [{ offset: at.offset, length: at.length, content }]);
+  }
+  if (index !== items.length) throw new ConfigEditError(`${where} has no item ${index}`);
+  return applyEdits(text, insertMember(place, list, undefined, value));
+}
+
 /** Applies one edit to `text` (no byte order mark), placed as the text around it is laid out. */
 function editOnce(
   text: string,
-  { path, value, item: index, insert: insertItem }: KeyEdit,
+  { path, value, item: index, insert }: KeyEdit,
   format: ConfigFormat,
 ): string {
-  if (path.length === 0) throw new ConfigEditError("an edit needs a key");
-  const eol = text.match(/\r\n?|\n/)?.[0] ?? "\n";
-  const unit = text.match(/[\r\n]([ \t]+)\S/)?.[1] ?? "  ";
-  const lineStart = (at: number) =>
-    Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1;
-  const lineBreak = /\r\n?|\n/g;
-  const nextLineBreak = (from: number) => {
-    lineBreak.lastIndex = from;
-    return lineBreak.exec(text);
-  };
-  const indentAt = (at: number) => text.slice(lineStart(at)).match(/^[ \t]*/)![0];
-  const startsLine = (at: number) => /^[ \t]*$/.test(text.slice(lineStart(at), at));
-  /** `value` laid out on lines, continuing at `indent`. */
-  const block = (item: unknown, indent: string) =>
-    JSON.stringify(item, null, unit)
-      .split("\n")
-      .join(eol + indent);
-  /** `value` on one line, spaced as people write it: `{ "a": 1 }`, `["x"]`. */
-  const inline = (item: unknown) =>
-    JSON.stringify(item, null, 1).replace(/"(?:\\.|[^"\\])*"|[^"]+/g, (part) =>
-      part.startsWith('"')
-        ? part
-        : part.replace(/\n\s*/g, " ").replace(/\[ /g, "[").replace(/ \]/g, "]"),
-    );
-  /** Past spaces and comments from `from`, and past line breaks too when `lines`. */
-  const skip = (from: number, lines: boolean) => {
-    let at = from;
-    for (;;) {
-      const c = text[at];
-      if (c === " " || c === "\t" || (lines && (c === "\n" || c === "\r"))) at++;
-      else if (c === "/" && text[at + 1] === "/") {
-        at = nextLineBreak(at)?.index ?? text.length;
-      } else if (c === "/" && text[at + 1] === "*") {
-        const end = text.indexOf("*/", at + 2) + 2;
-        if (!lines && /[\r\n]/.test(text.slice(at, end))) return at;
-        at = end;
-      } else return at;
-    }
-  };
-  const endOf = (node: Node) => node.offset + node.length;
-  /** The offset of the comma after `node`, if one follows it. */
-  const commaAfter = (node: Node) => {
-    const at = skip(endOf(node), true);
-    return text[at] === "," ? at : undefined;
-  };
-
-  /** Adds `item` after the last entry of `object`, as member `key`, or of a list when no key. */
-  const insert = (object: Node, key: string | undefined, item: unknown): Edit[] => {
-    const named = (text: string) => (key === undefined ? text : `${JSON.stringify(key)}: ${text}`);
-    const members = object.children ?? [];
-    const last = members.at(-1);
-    const close = endOf(object) - 1;
-    if (!last) {
-      const indent = indentAt(object.offset);
-      const entry = named(block(item, indent + unit));
-      const inner = text.slice(object.offset + 1, close);
-      if (/^\s*$/.test(inner))
-        return [
-          {
-            offset: object.offset + 1,
-            length: inner.length,
-            content: `${eol}${indent}${unit}${entry}${eol}${indent}`,
-          },
-        ];
-      // Only comments inside: the entry goes after them.
-      if (startsLine(close))
-        return [{ offset: lineStart(close), length: 0, content: `${indent}${unit}${entry}${eol}` }];
-      return [
-        { offset: close, length: 0, content: `${eol}${indent}${unit}${entry}${eol}${indent}` },
-      ];
-    }
-    const comma = commaAfter(last);
-    const end = comma === undefined ? endOf(last) : comma + 1;
-    if (!startsLine(last.offset)) {
-      const entry = named(inline(item));
-      return [
-        { offset: end, length: 0, content: comma === undefined ? `, ${entry}` : ` ${entry},` },
-      ];
-    }
-    // On a line of its own, after a comment that trails the last member.
-    const indent = indentAt(last.offset);
-    const at = skip(end, false);
-    const entry = `${eol}${indent}${named(block(item, indent))}${comma === undefined ? "" : ","}`;
-    if (comma !== undefined) return [{ offset: at, length: 0, content: entry }];
-    if (at === end) return [{ offset: end, length: 0, content: `,${entry}` }];
-    return [
-      { offset: end, length: 0, content: "," },
-      { offset: at, length: 0, content: entry },
-    ];
-  };
-
-  /** Removes `member` from `object`, or an item from a list. */
-  const remove = (object: Node, member: Node): Edit[] => {
-    const members = object.children!;
-    const index = members.indexOf(member);
-    const start = member.offset;
-    const end = endOf(member);
-    const comma = commaAfter(member);
-    const previous = members[index - 1];
-    const previousComma = previous && commaAfter(previous);
-    const close = endOf(object) - 1;
-    if (members.length === 1) {
-      const rest =
-        text.slice(object.offset + 1, start) +
-        text.slice(comma === undefined ? end : comma + 1, close);
-      if (/^\s*$/.test(rest))
-        return [{ offset: object.offset + 1, length: close - object.offset - 1, content: "" }];
-    }
-    if (startsLine(start)) {
-      // A member on lines of its own goes with them, and with a comment that trails it.
-      let stop = skip(comma === undefined ? end : comma + 1, false);
-      if (stop === text.length || text[stop] === "\n" || text[stop] === "\r") {
-        if (text[stop] === "\r") stop++;
-        if (text[stop] === "\n") stop++;
-        const edits: Edit[] = [
-          { offset: lineStart(start), length: stop - lineStart(start), content: "" },
-        ];
-        // The last member: the comma before it goes too.
-        if (comma === undefined && previousComma !== undefined)
-          edits.push({ offset: previousComma, length: 1, content: "" });
-        return edits;
-      }
-    }
-    const next = members[index + 1];
-    if (next && comma === end && /^\s*$/.test(text.slice(comma + 1, next.offset)))
-      return [{ offset: start, length: next.offset - start, content: "" }];
-    const delimiter = comma ?? previousComma;
-    if (comma === end) return [{ offset: start, length: end + 1 - start, content: "" }];
-    if (
-      comma === undefined &&
-      previousComma !== undefined &&
-      /^\s*$/.test(text.slice(previousComma + 1, start))
-    )
-      return [{ offset: previousComma, length: end - previousComma, content: "" }];
-    const edits = [{ offset: start, length: end - start, content: "" }];
-    if (delimiter !== undefined) edits.push({ offset: delimiter, length: 1, content: "" });
-    return edits;
-  };
-
+  const place: Place = { text, ...layoutOf(text) };
   let object = treeOf(text, format);
   for (const [i, key] of path.entries()) {
-    const matches = (object.children ?? []).filter((member) => member.children?.[0]?.value === key);
+    const matches = (object.children ?? []).filter(
+      (member) => memberParts(member)[0].value === key,
+    );
     const where = JSON.stringify(path.slice(0, i + 1).join("."));
     // Readers disagree on which of a repeated key counts.
     if (matches.length > 1) throw new ConfigEditError(`it repeats the key ${where}`);
@@ -297,45 +365,16 @@ function editOnce(
       if (index !== undefined && index !== 0)
         throw new ConfigEditError(`${where} has no item ${index}`);
       const inner = index === undefined ? value : [value];
-      return applyEdits(text, insert(object, key, nest(path.slice(i + 1), inner)));
+      return applyEdits(text, insertMember(place, object, key, nest(path.slice(i + 1), inner)));
     }
-    const node = member.children![1]!;
-    if (i === path.length - 1 && index !== undefined) {
-      if (node.type !== "array") throw new ConfigEditError(`${where} is not a list`);
-      const items = node.children ?? [];
-      const at = items[index];
-      if (value === undefined) return at ? applyEdits(text, remove(node, at)) : text;
-      if (at && insertItem) {
-        const previous = items[index - 1];
-        let boundary = previous ? commaAfter(previous)! + 1 : node.offset + 1;
-        const firstNonSpace = () =>
-          boundary + text.slice(boundary, at.offset).match(/^\s*/)![0].length;
-        if (previous) {
-          const trivia = firstNonSpace();
-          if (text.startsWith("//", trivia) && lineStart(trivia) === lineStart(endOf(previous))) {
-            const end = nextLineBreak(trivia);
-            if (end) boundary = end.index + end[0].length;
-          }
-        }
-        const offset = firstNonSpace();
-        const indent = indentAt(offset);
-        const content = startsLine(offset)
-          ? `${block(value, indent)},${eol}${indent}`
-          : `${inline(value)}, `;
-        return applyEdits(text, [{ offset, length: 0, content }]);
-      }
-      if (at)
-        return applyEdits(text, [
-          { offset: at.offset, length: at.length, content: block(value, indentAt(at.offset)) },
-        ]);
-      if (index !== items.length) throw new ConfigEditError(`${where} has no item ${index}`);
-      return applyEdits(text, insert(node, undefined, value));
-    }
-    if (i === path.length - 1) {
-      if (value === undefined) return applyEdits(text, remove(object, member));
-      return applyEdits(text, [
-        { offset: node.offset, length: node.length, content: block(value, indentAt(node.offset)) },
-      ]);
+    const [, node] = memberParts(member);
+    const last = i === path.length - 1;
+    if (last && index !== undefined)
+      return editListItem(place, node, where, { index, value, insert });
+    if (last) {
+      if (value === undefined) return applyEdits(text, removeMember(place, object, member));
+      const content = block(value, indentAt(text, node.offset), place);
+      return applyEdits(text, [{ offset: node.offset, length: node.length, content }]);
     }
     if (node.type !== "object") {
       if (value === undefined) return text;
@@ -355,8 +394,8 @@ export function editConfigText(
   edits: readonly KeyEdit[],
   format: ConfigFormat,
 ): string {
-  const bom = text.startsWith("﻿") ? "﻿" : "";
   let out = withoutBom(text);
+  const bom = text.slice(0, text.length - out.length);
   let expected = parseConfigText(out, format);
   for (const edit of edits) {
     out = editOnce(out, edit, format);
@@ -511,7 +550,7 @@ export function editConfigFile(
     try {
       release = lockFile(target, options.staleMs);
     } catch (error) {
-      return { changed: false, error: `${tildify(`${target}.lock`)}: ${(error as Error).message}` };
+      return { changed: false, error: `${tildify(`${target}.lock`)}: ${errorMessage(error)}` };
     }
     if (!release)
       return {
