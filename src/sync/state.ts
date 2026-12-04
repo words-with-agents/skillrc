@@ -8,13 +8,14 @@ import {
   isRecord,
   JsonFileError,
   readJson,
+  sameValue,
   writeJson,
   tildify,
 } from "../io/index.ts";
 import {
-  FILE_KINDS,
   type FileKind,
-  ITEM_KINDS,
+  isFileKind,
+  isItemKind,
   type ItemKind,
   isVendoredKind,
   type Source,
@@ -85,7 +86,7 @@ export interface FileLink {
 }
 
 /** What the last sync found upstream of a fork (the manifest's `forks`). */
-export interface ForkState {
+interface ForkState {
   /** The fork's `base` when it was checked; none when the manifest gives none. */
   base?: string;
   /** The upstream commit checked. */
@@ -145,7 +146,7 @@ interface SkillChanges {
 }
 
 /** A merge that left conflicts in a skill's copy in use, as git leaves them in a working tree. */
-export interface MergeConflict {
+interface MergeConflict {
   /** The copy agents use, which holds the markers. */
   dir: string;
   /** Files with conflicts, `/`-separated, relative to `dir`. */
@@ -157,7 +158,7 @@ export interface MergeConflict {
   markers?: Record<string, string>;
 }
 
-export const emptyState = (): State => ({ version: 1, sources: dict(), skills: dict() });
+const emptyState = (): State => ({ version: 1, sources: dict(), skills: dict() });
 
 /**
  * Reads state.json. A file that does not parse, or has a shape this version does not know (another
@@ -332,7 +333,8 @@ function fileLink(record: unknown): FileLink | undefined {
   const { source, kind, item, agent, target } = record;
   if (
     typeof source !== "string" ||
-    !FILE_KINDS.includes(kind as FileKind) ||
+    typeof kind !== "string" ||
+    !isFileKind(kind) ||
     typeof item !== "string" ||
     typeof agent !== "string" ||
     typeof target !== "string"
@@ -340,7 +342,7 @@ function fileLink(record: unknown): FileLink | undefined {
     return undefined;
   return {
     source,
-    kind: kind as FileKind,
+    kind,
     item,
     agent,
     target,
@@ -379,13 +381,10 @@ function skillChanges(raw: unknown): SkillChanges | undefined {
   };
 }
 
-const KINDS: readonly string[] = [
-  "git",
-  "npm",
-  "index",
-  "clone",
-  "local",
-] satisfies Source["kind"][];
+const SOURCE_KINDS = ["git", "npm", "index", "clone", "local"] as const satisfies Source["kind"][];
+
+const isSourceKind = (kind: unknown): kind is Source["kind"] =>
+  SOURCE_KINDS.some((each) => each === kind);
 
 /** The entries of `value` that `read` accepts, as read. */
 function records<T>(value: unknown, read: (record: unknown) => T | undefined): Record<string, T> {
@@ -401,37 +400,44 @@ function records<T>(value: unknown, read: (record: unknown) => T | undefined): R
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 /** Optional string fields of `record` that are strings. */
-const strings = <K extends string>(record: Record<string, unknown>, ...keys: K[]) =>
-  Object.fromEntries(keys.flatMap((key) => (text(record[key]) ? [[key, record[key]]] : []))) as {
-    [P in K]?: string;
-  };
+const strings = <K extends string>(record: Record<string, unknown>, ...keys: K[]) => {
+  const found: { [P in K]?: string } = {};
+  for (const key of keys) {
+    const value = text(record[key]);
+    if (value) found[key] = value;
+  }
+  return found;
+};
 
 function sourceRecord(record: unknown): SourceState | undefined {
-  if (!isRecord(record) || !KINDS.includes(String(record.kind))) return undefined;
+  if (!isRecord(record) || !isSourceKind(record.kind)) return undefined;
   return {
-    kind: record.kind as Source["kind"],
+    kind: record.kind,
     ...strings(record, "commit", "gitDiscovery", "version", "npmPackageKey", "fetchedAt"),
     ...(record.gitEmpty === true ? { gitEmpty: true } : {}),
     skills: records(record.skills, installedCopy),
     pending: records(record.pending, pendingUpdate),
-    ...(isRecord(record.files)
-      ? {
-          files: dict(
-            Object.entries(records(record.files, fileItems)).filter(([kind]) =>
-              ITEM_KINDS.includes(kind as ItemKind),
-            ),
-          ) as Partial<Record<ItemKind, FileItems>>,
-        }
-      : {}),
+    ...(isRecord(record.files) ? { files: itemFiles(record.files) } : {}),
   };
+}
+
+/** The files of each kind this version knows. */
+function itemFiles(value: Record<string, unknown>) {
+  const files = dict<FileItems>();
+  for (const [kind, items] of Object.entries(records(value, fileItems)))
+    if (isItemKind(kind)) files[kind] = items;
+  return files;
 }
 
 function installedCopy(record: unknown): InstalledCopy | undefined {
   if (!isRecord(record) || !isRecord(record.hashes)) return undefined;
-  const hashes = Object.entries(record.hashes);
-  if (hashes.some(([, hash]) => typeof hash !== "string")) return undefined;
+  const hashes = dict<string>();
+  for (const [file, hash] of Object.entries(record.hashes)) {
+    if (typeof hash !== "string") return undefined;
+    hashes[file] = hash;
+  }
   return {
-    hashes: dict(hashes as [string, string][]),
+    hashes,
     ...strings(record, "path", "commit"),
     ...(record.commit === null ? { commit: null } : {}),
   };
@@ -448,27 +454,31 @@ function pendingUpdate(record: unknown): PendingUpdate | undefined {
 }
 
 function forkRecord(record: unknown): ForkState | undefined {
-  if (!isRecord(record) || !text(record.upstream)) return undefined;
+  if (!isRecord(record)) return undefined;
+  const upstream = text(record.upstream);
+  if (!upstream) return undefined;
   const files = Array.isArray(record.files)
     ? record.files.filter((file): file is string => typeof file === "string")
     : [];
   return {
     ...strings(record, "base"),
-    upstream: record.upstream as string,
+    upstream,
     tree: text(record.tree) ?? "",
     files,
   };
 }
 
 function conflictRecord(record: unknown): MergeConflict | undefined {
-  if (!isRecord(record) || !text(record.dir) || !Array.isArray(record.files)) return undefined;
+  if (!isRecord(record) || !Array.isArray(record.files)) return undefined;
+  const dir = text(record.dir);
+  if (!dir) return undefined;
   const markers = isRecord(record.markers)
     ? Object.entries(record.markers).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       )
     : [];
   return {
-    dir: record.dir as string,
+    dir,
     files: record.files.filter((file): file is string => typeof file === "string"),
     ...(markers.length > 0 ? { markers: dict(markers) } : {}),
   };
@@ -492,25 +502,14 @@ function backUp(places: Places, problem: string, warnings?: string[]) {
 export const saveState = (places: Places, state: State) =>
   writeJson(placePaths(places).state(), state);
 
-/** JSON with every object's keys sorted, to compare two values whatever order their keys came in. */
-function canonical(value: unknown): string | undefined {
-  return JSON.stringify(value, (_key, inner: unknown) =>
-    isRecord(inner)
-      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : inner,
-  );
-}
-
-const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
-
 /**
  * Three-way merge of `mine` and `theirs`, two changes of `base`: a part only one side changed takes
  * that side's change, and where both changed it, `mine` wins. Objects are merged key by key down to
  * `depth` levels; deeper, a value is one whole.
  */
 function merged(base: unknown, mine: unknown, theirs: unknown, depth: number): unknown {
-  if (same(mine, base)) return theirs;
-  if (same(theirs, base) || depth === 0 || !isRecord(mine) || !isRecord(theirs)) return mine;
+  if (sameValue(mine, base)) return theirs;
+  if (sameValue(theirs, base) || depth === 0 || !isRecord(mine) || !isRecord(theirs)) return mine;
   const out = dict<unknown>();
   for (const key of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
     const before = isRecord(base) && Object.hasOwn(base, key) ? base[key] : undefined;
@@ -553,14 +552,14 @@ export class StateFile {
 
   save() {
     // State, a source or a skill's record, the source's skills or pending, one skill's record.
+    // Each side is a State, and so is what `merged` builds from their keys.
     const next = merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4) as State;
     saveState(this.places, next);
     this.base = JSON.parse(JSON.stringify(next));
     if (next === this.state) return;
     // In place, so whoever holds `state` sees what was merged in.
     const entries = Object.entries(next);
-    for (const key of Object.keys(this.state))
-      delete (this.state as unknown as Record<string, unknown>)[key];
+    for (const key of Object.keys(this.state)) Reflect.deleteProperty(this.state, key);
     Object.assign(this.state, Object.fromEntries(entries));
   }
 }

@@ -19,14 +19,13 @@ const remoteTransport = (url: string) =>
  * authority's end and before the path, or a `;` or `\` in the user info.
  */
 function gitHost(url: string): string | undefined {
-  const scheme = url.match(/^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i);
-  if (scheme) {
-    const upToPath = scheme[1]!;
-    const authority = upToPath.match(/^[^?#\\]*/)![0];
+  const upToPath = url.match(/^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i)?.[1];
+  if (upToPath !== undefined) {
+    const authority = upToPath.replace(/[?#\\].*$/s, "");
     if (upToPath.slice(authority.length).includes("@")) return undefined;
     const at = authority.lastIndexOf("@");
     if (/[;\\]/.test(authority.slice(0, Math.max(at, 0)))) return undefined;
-    return authority.slice(at + 1).match(/^(\[[^\]]*\]|[^:]*)/)![1];
+    return authority.slice(at + 1).match(/^(\[[^\]]*\]|[^:]*)/)?.[1];
   }
   return url.match(/^(?:[^@/:]+@)?(\[[^\]/]*\]|[^/:]+):/)?.[1];
 }
@@ -36,12 +35,13 @@ function canonicalHost(host: string): string | undefined {
   try {
     return new URL(`http://${host}/`).hostname.replace(/\.+$/, "");
   } catch {
+    // A host the URL parser refuses has no canonical form.
     return undefined;
   }
 }
 
 /** The 8 groups of an IPv6 address as `URL` writes it (no dotted quad), or undefined. */
-function ipv6Groups(ip: string): number[] | undefined {
+function ipv6Groups(ip: string): Groups | undefined {
   const [head = "", tail] = ip.split("::");
   const left = head ? head.split(":") : [];
   const right = tail ? tail.split(":") : [];
@@ -49,10 +49,13 @@ function ipv6Groups(ip: string): number[] | undefined {
   const groups = [...left, ...Array<string>(Math.max(zeros, 0)).fill("0"), ...right].map((group) =>
     Number.parseInt(group, 16),
   );
-  return groups.length === 8 && groups.every((group) => group >= 0 && group <= 0xffff)
-    ? groups
-    : undefined;
+  return isGroups(groups) ? groups : undefined;
 }
+
+type Groups = [number, number, number, number, number, number, number, number];
+
+const isGroups = (groups: number[]): groups is Groups =>
+  groups.length === 8 && groups.every((group) => group >= 0 && group <= 0xffff);
 
 /** 0.0.0.0/8, 127.0.0.0/8 and the link-local 169.254.0.0/16 reach this machine or its link. */
 function localIPv4(ip: string): boolean {
@@ -63,7 +66,7 @@ function localIPv4(ip: string): boolean {
 /** This machine's names and addresses, as `canonicalHost` writes them. */
 function ownHosts(): Set<string> {
   const name = hostname().toLowerCase();
-  const short = name.split(".")[0]!;
+  const short = name.replace(/\..*$/, "");
   const own = new Set([name, short, `${short}.local`]);
   for (const addresses of Object.values(networkInterfaces()))
     for (const { address, family } of addresses ?? []) {
@@ -78,7 +81,7 @@ function ownHosts(): Set<string> {
  * or link-local address in any spelling, or one of the machine's own names and addresses. Private
  * ranges (10/8, 192.168/16, fc00::/7) are other machines: a team's own git server lives there.
  */
-export function isLocalHost(url: string): boolean {
+function isLocalHost(url: string): boolean {
   const raw = gitHost(url);
   return localHost(raw === undefined ? undefined : canonicalHost(raw));
 }
@@ -93,12 +96,12 @@ function localHost(host: string | undefined): boolean {
   const groups = ipv6Groups(host.slice(1, -1));
   if (!groups) return true;
   // fe80::/10 is link-local.
-  if ((groups[0]! & 0xffc0) === 0xfe80) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
   if (groups.slice(0, 5).some(Boolean)) return false;
   // ::, ::1 and the IPv4-compatible ::/96; ::ffff:0:0/96 maps an IPv4 address.
   if (groups[5] === 0) return true;
   if (groups[5] !== 0xffff) return false;
-  const [hi, lo] = [groups[6]!, groups[7]!];
+  const [hi, lo] = [groups[6], groups[7]];
   return localIPv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
 }
 
@@ -187,9 +190,10 @@ export async function teamGitProblem(
   const to = [fetched, pushed].find((rewritten) => rewritten !== url);
   const rewrite = to ? `, which your git config rewrites to ${to}` : "";
   const urls = [url, fetched, pushed];
-  if (urls.some((each) => each === undefined || !remoteTransport(each)))
+  const known = urls.filter((each) => each !== undefined);
+  if (known.length < urls.length || known.some((each) => !remoteTransport(each)))
     return `a team manifest names only remote repositories (http, https, git, ssh or owner/repo), not ${spec}${rewrite}`;
-  if (urls.some((each) => isLocalHost(each!)))
+  if (known.some((each) => isLocalHost(each)))
     return `a team manifest names only repositories on another machine, not ${spec}${rewrite}, which is this machine`;
   if (fetched && /^https?:\/\//i.test(fetched)) {
     const targets = new Set([fetched, `${fetched.replace(/\/$/, "")}/`]);
