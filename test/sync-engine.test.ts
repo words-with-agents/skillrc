@@ -1165,6 +1165,39 @@ it("keeps the previous index skill and state when staging times out", async () =
   }
 });
 
+it("keeps surviving Codex hook groups unchanged when their source is unavailable", async () => {
+  const folder = join(root, "definitions");
+  const codexHome = join(home, ".codex");
+  const file = join(codexHome, "hooks.json");
+  const group = (command: string) => ({ hooks: [{ type: "command", command }] });
+  const first = group("echo first");
+  const second = group("echo second");
+  const user = group("echo user");
+  write(join(folder, "codex.json"), JSON.stringify({ hooks: { SessionStart: [first, second] } }));
+  write(file, JSON.stringify({ hooks: { SessionStart: [user] } }));
+  const current = plan([
+    { ...local("defs", folder), files: { agentHooks: { codex: "codex.json" } } },
+  ]);
+  current.root.agents = ["codex"];
+  const engine: SyncHost = {
+    ...host(() => current),
+    targets: async () => [{ dir: target, agents: ["codex"] }],
+    kinds: { codex: { home: () => codexHome, agentHooks: { style: "file", file: () => file } } },
+  };
+  const mark = { [`x-hook-owner:${PROGRAM}`]: "defs" };
+  expect((await sync(places, engine)).ok).toBe(true);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+    hooks: { SessionStart: [user, { ...mark, ...first }, { ...mark, ...second }] },
+  });
+
+  const edited = JSON.stringify({ hooks: { SessionStart: [user, { ...mark, ...second }] } });
+  write(file, edited);
+  renameSync(folder, join(root, "unavailable"));
+  const report = await sync(places, engine);
+  expect(report.errors).toEqual([`defs: ${folder} does not exist`]);
+  expect(readFileSync(file, "utf8")).toBe(edited);
+});
+
 it("does not write a Claude plugin unless the host enables it", async () => {
   const folder = join(root, "definitions");
   const claudeHome = join(home, ".claude");

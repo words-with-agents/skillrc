@@ -667,14 +667,14 @@ export function codexHooksWith(
     for (const [name, list] of wanted) {
       // A new group goes after the definition's last one, so its groups keep their order.
       let after = groups.findLastIndex((group) => ownerOf(mark, group) === name);
-      for (const [nth, group] of list.entries()) {
-        if (seen.get(name)?.has(nth)) continue;
+      list.forEach((group, nth) => {
+        if (seen.get(name)?.has(nth)) return;
         let index = groups.findIndex((slot, i) => i > after && isPlaceholder(mark, slot));
         if (index === -1) index = groups.push(group) - 1;
         else groups[index] = group;
         review.push({ name, event, index });
         after = index;
-      }
+      });
     }
     while (groups.length > 0 && isPlaceholder(mark, groups.at(-1))) groups.pop();
     groups.forEach((group, index) => {
