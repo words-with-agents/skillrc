@@ -6,6 +6,7 @@ catalogMode: prefer
 
 catalog:
   "@types/node": ^26.6.6
+  glosslint: ^0.2.3
   jsonc-parser: 3.3.1
   publint: ^0.3.25
   # 1.10 drops a skill whose SKILL.md links outside its source; fleetrc links or warns about those.
@@ -29,3 +30,5 @@ minimumReleaseAgeExclude:
   - "@vite-hub/*"
   # vite-doctor checks the docs app (docs/check:doctor); words-with-agents publishes it.
   - vite-doctor@0.3.1
+  # glosslint checks the words of README.md and docs/content (lint:words).
+  - glosslint@0.2.3
