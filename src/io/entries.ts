@@ -30,7 +30,7 @@ export interface EntryRecord {
  * read the same. Integers past 2^53 (TOML reads them as bigint) and non-finite numbers keep their
  * value instead of turning into null.
  */
-export function canonicalJson(value: unknown): string {
+function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (typeof item === "bigint") return { $bigint: item.toString() };
     if (typeof item === "number" && !Number.isFinite(item)) return { $number: String(item) };

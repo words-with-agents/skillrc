@@ -1,6 +1,6 @@
 // The globs a source's `skills` and a hook's `on` take, and what they refuse to spend time on.
 import { describe, expect, it } from "vite-plus/test";
-import { globBase, matchesGlob } from "../src/io/glob.ts";
+import { globBase, globFilter } from "../src/io/glob.ts";
 
 describe("skills and hook globs", () => {
   it("reads only *, ** and ?; brackets, braces, parentheses and ! are the characters themselves", () => {
@@ -36,7 +36,7 @@ describe("skills and hook globs", () => {
       ["a.b", "axb", false],
     ];
     for (const [glob, path, expected] of cases)
-      expect.soft(matchesGlob(path, glob), `${glob} on ${path}`).toBe(expected);
+      expect.soft(globFilter(glob)(path), `${glob} on ${path}`).toBe(expected);
     expect(globBase("{a,b}/[x]/*")).toBe("{a,b}/[x]");
   });
 
@@ -52,7 +52,7 @@ describe("skills and hook globs", () => {
     ];
     for (const [glob, path] of cases) {
       const started = performance.now();
-      expect(matchesGlob(path, glob)).toBe(false);
+      expect(globFilter(glob)(path)).toBe(false);
       // A backtracking matcher takes seconds on these; CI machines vary, so the bound is loose.
       expect(performance.now() - started, glob).toBeLessThan(500);
     }

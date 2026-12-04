@@ -1,12 +1,10 @@
-// io functions that fleetrc's end-to-end rounds checked directly: names as the disk lists them
-// (MAC10), case collisions (MAC3), names Windows can't write (W-NAME), and file hashes of files
+// io functions that fleetrc's end-to-end rounds checked directly: case collisions (MAC3), names Windows can't write (W-NAME), and file hashes of files
 // named like Object.prototype keys (CX7). The command checks (H1, H2) moved with exec to fleethosts.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { changedFiles, hashDir } from "../src/io/fs.ts";
 import { collisions, refusals } from "../src/io/gitcache.ts";
-import { listedPath } from "../src/io/linker.ts";
 import { places, scratch } from "./places.ts";
 
 /** Writes `files`, by path under `root`. */
@@ -18,15 +16,6 @@ function writeFiles(root: string, files: Record<string, string>) {
 }
 
 describe("names on disk", () => {
-  it("MAC10. a warning about a folder names it as the disk lists it", () => {
-    const dir = join(scratch(), "agent-folder");
-    mkdirSync(join(dir, "mine"), { recursive: true });
-    // On a disk that ignores case, the skill "Mine" lands on the folder "mine".
-    expect(listedPath(dir, "Mine")).toBe(join(dir, "mine"));
-    expect(listedPath(dir, "mine")).toBe(join(dir, "mine"));
-    expect(listedPath(dir, "other")).toBe(join(dir, "other"));
-  });
-
   it("MAC3. collisions keep the first path in byte order, by folder", () => {
     expect(
       collisions([

@@ -428,7 +428,7 @@ export function linkTargetDir(
  * `dir/name` as the folder lists it. On a disk that ignores case or Unicode normalization (macOS,
  * Windows), the skill `Mine` finds the folder `mine`, and a message should name the folder.
  */
-export function listedPath(dir: string, name: string): string {
+function listedPath(dir: string, name: string): string {
   let entries: string[];
   try {
     entries = readdirSync(dir);

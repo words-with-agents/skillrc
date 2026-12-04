@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { jsonTemp } from "../src/io/fs.ts";
+import { tempOwner } from "../src/io/fs.ts";
 import { loadState, saveState, type State, sweepJsonTemps } from "../src/sync/index.ts";
 import { places, scratch } from "./places.ts";
 
@@ -99,9 +99,8 @@ describe("temporary files of state.json on a HOME other machines share", () => {
       utimesSync(path, at, at);
       return path;
     };
-    const base = (path: string) => path.slice(dir.length + 1);
-    const mineDead = file(base(jsonTemp(state, gone.pid!)));
-    const mineRunning = file(base(jsonTemp(state, process.ppid)));
+    const mineDead = file(`state.json.${tempOwner()}.${gone.pid}.0123456789ab.tmp`);
+    const mineRunning = file(`state.json.${tempOwner()}.${process.ppid}.0123456789ab.tmp`);
     // Another machine's write in progress: its pid means nothing here.
     const otherHost = file(`state.json.laptop.${gone.pid}.0123456789ab.tmp`);
     const otherHostOld = file(`last-run.json.laptop.${gone.pid}.0123456789ab.tmp`, 2);

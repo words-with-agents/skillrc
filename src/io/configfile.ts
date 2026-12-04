@@ -58,7 +58,7 @@ export interface KeyEdit {
 }
 
 /** A file that does not parse, or an edit that can't be placed in its text. */
-export class ConfigEditError extends Error {}
+class ConfigEditError extends Error {}
 
 /** JSONC for a `.jsonc` file, else JSON. */
 const formatOf = (file: string): ConfigFormat => (file.endsWith(".jsonc") ? "jsonc" : "json");
@@ -107,7 +107,7 @@ function valueOf(node: Node): unknown {
 }
 
 /** The object `text` holds. Throws ConfigEditError when it does not parse or is not an object. */
-export function parseConfigText(text: string, format: ConfigFormat): Record<string, unknown> {
+function parseConfigText(text: string, format: ConfigFormat): Record<string, unknown> {
   return objectValue(treeOf(withoutBom(text), format));
 }
 
@@ -389,11 +389,7 @@ function editOnce(
  * `text` with `edits` applied, every other byte as it was. Throws ConfigEditError when `text` does
  * not parse, or the result would not hold exactly the edited value.
  */
-export function editConfigText(
-  text: string,
-  edits: readonly KeyEdit[],
-  format: ConfigFormat,
-): string {
+function editConfigText(text: string, edits: readonly KeyEdit[], format: ConfigFormat): string {
   let out = withoutBom(text);
   const bom = text.slice(0, text.length - out.length);
   let expected = parseConfigText(out, format);
