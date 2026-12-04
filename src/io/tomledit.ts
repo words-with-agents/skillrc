@@ -68,8 +68,7 @@ function statements(text: string): Statement[] {
     const parts: string[] = [];
     for (;;) {
       spaces();
-      // A quoted string parses to a string.
-      if (text[i] === '"' || text[i] === "'") parts.push(parse(`k = ${quoted()}`).k as string);
+      if (text[i] === '"' || text[i] === "'") parts.push(parse(`k = ${quoted()}`).k as string); // a quoted TOML string parses to a string
       else {
         const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 256))?.[0];
         if (!bare) throw new TomlScanError(`expected a key at offset ${i}`);
