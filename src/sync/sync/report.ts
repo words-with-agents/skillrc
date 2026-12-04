@@ -91,8 +91,7 @@ type LastRun = Pick<Report, "sources"> & Partial<Pick<Report, "held" | "pending"
 export function carryOver(places: Places, report: Report, only: string) {
   const raw = readJsonOrNothing(placePaths(places).lastRun());
   if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.sources)) return;
-  // last-run.json is a report this program wrote; the version and the sources list were checked.
-  const last = raw as LastRun;
+  const last = raw as LastRun; // a report this program wrote: the version and sources list are checked above
   for (const [i, entry] of report.sources.entries()) {
     if (entry.id === only || entry.status !== "offline") continue;
     const before = last.sources.find((source) => source.id === entry.id);
