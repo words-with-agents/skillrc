@@ -17,7 +17,7 @@ export {
   hashValue,
   sameValue,
 } from "./entries.ts";
-export { UserError } from "./errors.ts";
+export { errorMessage, errorText, UserError } from "./errors.ts";
 export {
   changedFiles,
   changedModes,
@@ -90,7 +90,6 @@ export { expandPath, tildify, xdgDir } from "./home.ts";
 export { editJsonText } from "./jsonedit.ts";
 export {
   type DesiredLink,
-  errorText,
   linkTarget,
   linkTargetDir,
   makeLink,

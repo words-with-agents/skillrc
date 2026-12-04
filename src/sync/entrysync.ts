@@ -22,6 +22,7 @@ import {
   decideEntry,
   dict,
   editConfigFile,
+  errorMessage,
   type EntryDecision,
   type EntryRecord,
   hashValue,
@@ -211,8 +212,6 @@ const writes = (
 ): decision is Extract<EntryDecision, { action: "write" | "update" | "re-add" }> =>
   decision.action === "write" || decision.action === "update" || decision.action === "re-add";
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 /** The records a sync reads, and the ones it will save. */
 class Ledger {
   readonly records: Readonly<Record<string, OwnedEntry>>;
@@ -344,7 +343,7 @@ export function syncEntries(
     try {
       syncMcp(places, agent, cell, chosen.has(agent), defs, ledger, otherMcpEntries, dryRun);
     } catch (error) {
-      report.errors.push(`${tildify(cell.file())}: ${message(error)}`);
+      report.errors.push(`${tildify(cell.file())}: ${errorMessage(error)}`);
     }
   }
   const otherHooks = dict(Object.entries(state.otherHookEntries ?? {}));
@@ -369,7 +368,7 @@ export function syncEntries(
     try {
       syncHookProfile(places, kinds, agent, ledger, otherHooks, step);
     } catch (error) {
-      report.errors.push(`${agent} hooks: ${message(error)}`);
+      report.errors.push(`${agent} hooks: ${errorMessage(error)}`);
     }
 
   for (const list of [report.added, report.updated, report.removed, report.adopted, report.review])
@@ -630,7 +629,7 @@ function mergeMcp(
     try {
       readTomlTable(snapshot ?? "", table, "");
     } catch (error) {
-      ledger.report.errors.push(`${tildify(file)} is not valid TOML: ${message(error)}`);
+      ledger.report.errors.push(`${tildify(file)} is not valid TOML: ${errorMessage(error)}`);
       return;
     }
     let text = snapshot ?? "";
@@ -791,7 +790,7 @@ function claudePlugin(
         }
       } catch (error) {
         cleanupBlocked = true;
-        ledger.report.errors.push(`${tildify(path)}: ${message(error)}`);
+        ledger.report.errors.push(`${tildify(path)}: ${errorMessage(error)}`);
         continue;
       }
     ledger.settle(prefix + rel, path, decision, { sources: owners });
@@ -1236,7 +1235,7 @@ function grokHooks(
       }
       ledger.settle(id, path, decision, source === undefined ? {} : { source });
     } catch (error) {
-      ledger.report.errors.push(`${tildify(path)}: ${message(error)}`);
+      ledger.report.errors.push(`${tildify(path)}: ${errorMessage(error)}`);
     }
   }
 }

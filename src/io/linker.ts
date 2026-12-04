@@ -35,6 +35,7 @@ import {
   writeJson,
 } from "./fs.ts";
 import { nameKey, segmentProblem } from "./names.ts";
+import { errorText } from "./errors.ts";
 import { tildify } from "./home.ts";
 import type { Places } from "fleethosts/places";
 
@@ -419,10 +420,4 @@ function sameFolderNote(dir: string, name: string): string {
   return listed === name
     ? ""
     : `; this disk keeps "${listed}" and the skill "${name}" in one folder, so ${name} is not linked there`;
-}
-
-/** `EACCES: permission denied`, without the paths Node appends: the message names them already. */
-export function errorText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return error instanceof Error && "code" in error ? text.split(", ")[0]! : text;
 }
