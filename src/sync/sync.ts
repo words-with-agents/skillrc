@@ -306,12 +306,6 @@ async function runSync(
     notePreviewLimits(run);
     const report = await buildReport(run, fileLinks, entries, forks);
     run.signal.throwIfAborted();
-    if (run.host.legacyVersionKey && !Object.hasOwn(report, run.host.legacyVersionKey)) {
-      Object.defineProperty(report, run.host.legacyVersionKey, {
-        value: run.host.version,
-        enumerable: true,
-      });
-    }
     if (run.options.only) carryOver(run.places, report, run.options.only);
     holdConflicts(run, report);
     if (!run.dryRun) await recordAndRunHooks(run, report, publishedAt);
