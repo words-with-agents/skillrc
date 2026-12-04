@@ -15,3 +15,6 @@ catalog:
 
 allowBuilds:
   esbuild: false
+
+minimumReleaseAgeExclude:
+  - fleethosts@0.1.0

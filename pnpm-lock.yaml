@@ -200,8 +200,8 @@ importers:
   .:
     dependencies:
       fleethosts:
-        specifier: https://pkg.pr.new/words-with-agents/fleethosts@73b9e77
-        version: https://pkg.pr.new/words-with-agents/fleethosts@73b9e77
+        specifier: ^0.1.0
+        version: 0.1.0
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
@@ -1181,9 +1181,8 @@ packages:
   flatted@3.5.1:
     resolution: {integrity: sha512-qzp88St5qssOkS6hnWEvsFqE6SGoQtamMc6ghNo2s2idGn3rvHl/mdmLKQr5egZeVcqHfVCXtPoY+DP0flzPTg==}
 
-  fleethosts@https://pkg.pr.new/words-with-agents/fleethosts@73b9e77:
-    resolution: {integrity: sha512-9P6rbjblsYOJSVOn+yqVXd1r02qq3AHbnhGq5Wz2wmrzTU9/5jG3/1w7+md47Q5jRGVwhb87DGUwfN+iYV698w==, tarball: https://pkg.pr.new/words-with-agents/fleethosts@73b9e77}
-    version: 0.0.0
+  fleethosts@0.1.0:
+    resolution: {integrity: sha512-spjlCBm4Ac2gRm1tVrIrU/cAB0KbNxkfddOUyPEPwEnlnSJz6krWKnMnR1heJxq4OOc7LElz6IFYIg1dKku9fA==}
     engines: {node: '>=22.20.0'}
 
   fsevents@2.3.3:
@@ -2179,7 +2178,7 @@ snapshots:
 
   flatted@3.5.1: {}
 
-  fleethosts@https://pkg.pr.new/words-with-agents/fleethosts@73b9e77: {}
+  fleethosts@0.1.0: {}
 
   fsevents@2.3.3:
     optional: true

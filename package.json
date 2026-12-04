@@ -46,7 +46,7 @@
     "prepare": "vp config"
   },
   "dependencies": {
-    "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts@73b9e77",
+    "fleethosts": "^0.1.0",
     "jsonc-parser": "catalog:",
     "skills": "catalog:",
     "smol-toml": "catalog:",
