@@ -7,10 +7,10 @@ import type { Node } from "jsonc-parser";
 export const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The file's line ending: the first one it uses. */
-export const eolOf = (text: string) => /\r\n?|\n/.exec(text)?.[0] ?? "\n";
+const eolOf = (text: string) => /\r\n?|\n/.exec(text)?.[0] ?? "\n";
 
 /** One level of the file's indentation: the first indent it holds. */
-export const indentUnit = (text: string) => /[\r\n]([ \t]+)\S/.exec(text)?.[1] ?? "  ";
+const indentUnit = (text: string) => /[\r\n]([ \t]+)\S/.exec(text)?.[1] ?? "  ";
 
 export interface Layout {
   eol: string;
