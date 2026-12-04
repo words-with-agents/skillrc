@@ -432,8 +432,9 @@ function removeStale(run: LinkRun) {
       !report.errors.some((error) => error.startsWith(tildify(path)))
     )
       continue;
-    const stat = lstat(path);
     try {
+      // Inside the try: a parent folder replaced by a file makes lstat throw ENOTDIR.
+      const stat = lstat(path);
       if (!stat) continue;
       const ours =
         recorded.link === "symlink"

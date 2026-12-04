@@ -240,6 +240,33 @@ describe("the sync engine under another program's name", () => {
     });
   });
 
+  it("reports a stale file link whose folder became a file, and keeps its record", async () => {
+    const folder = join(root, "mine");
+    write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
+    write(join(folder, "commands", "hello.md"), "hello\n");
+    const commands = join(home, ".fake", "commands");
+    const engine: SyncHost = {
+      ...host(() => current),
+      kinds: { fake: { home: () => join(home, ".fake"), commands: () => commands } },
+    };
+    let current = plan([{ ...local("mine", folder), files: { commands: { fake: "commands/*" } } }]);
+    const first = await sync(places, engine);
+    expect(first.ok, JSON.stringify(first.errors)).toBe(true);
+    const link = join(commands, "hello.md");
+    expect(existsSync(link)).toBe(true);
+
+    rmSync(commands, { recursive: true });
+    writeFileSync(commands, "not a folder\n");
+    current = plan([local("mine", folder)]);
+    const second = await sync(places, engine);
+
+    expect(
+      second.errors.some((error) => error.includes(join(".fake", "commands", "hello.md"))),
+    ).toBe(true);
+    const state = JSON.parse(readFileSync(join(places.state, "state.json"), "utf8"));
+    expect(Object.keys(state.links ?? {})).toContain(link);
+  });
+
   it("keeps a skill in a former folder while the folder that replaced it has no usable copy", async () => {
     const folder = join(root, "mine");
     write(join(folder, "skills", "blocked", "SKILL.md"), skillMd("blocked", "blocked body"));
