@@ -213,7 +213,7 @@ describe("editConfigText", () => {
   });
 
   it("refuses comments in JSON, a repeated key, a non-object on the path, and a non-object root", () => {
-    expect(() => editConfigText(`{ // c\n}`, [set("a", 1)], "json")).toThrow();
+    expect(() => editConfigText(`{ // c\n}`, [set("a", 1)], "json")).toThrow(/is not valid JSON/);
     expect(() =>
       editConfigText(`{"mcpServers": {"a": 1}, "mcpServers": {}}`, [set("a", 1)], "json"),
     ).toThrow(/repeats the key "mcpServers"/);

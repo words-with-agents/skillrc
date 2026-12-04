@@ -16,6 +16,13 @@ describe("canonical hashing", () => {
     expect(sameValue([1, 2], [2, 1])).toBe(false);
   });
 
+  it("keeps the digests of stored ownership hashes: keys sorted ascending at every depth", () => {
+    // sha256 of `{"a":{"c":2,"d":1},"b":1}`, the canonical form records already hold.
+    expect(hashValue({ b: 1, a: { d: 1, c: 2 } })).toBe(
+      "b6cb1b7b79793877cd08cdf90d45801fe9e7b1deb2e0738b2b72024e339a277c",
+    );
+  });
+
   it("tells values apart that JSON would collapse", () => {
     expect(sameValue(Number.NaN, null)).toBe(false);
     expect(sameValue(2n ** 64n, 2 ** 64)).toBe(false);
