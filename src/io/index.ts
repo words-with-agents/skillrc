@@ -1,0 +1,130 @@
+// Child processes and `Places` come from fleethosts (`fleethosts/exec`, `fleethosts/places`), so
+// one registry owns every child process. `Places` is re-exported because every function here takes one.
+export type { Places } from "fleethosts/places";
+export {
+  editConfigFile,
+  type KeyEdit,
+  lockFile,
+  readConfigFile,
+  readText,
+  replaceIfUnchanged,
+  valueAt,
+} from "./configfile.ts";
+export {
+  decideEntry,
+  type EntryDecision,
+  type EntryRecord,
+  hashValue,
+  sameValue,
+} from "./entries.ts";
+export { UserError } from "./errors.ts";
+export {
+  changedFiles,
+  changedModes,
+  copyDir,
+  copyExecuteBits,
+  copiedFiles,
+  copyResolved,
+  countCopies,
+  dict,
+  executables,
+  hashDir,
+  type Hashes,
+  inside,
+  isErrno,
+  isMergeScratch,
+  isRecord,
+  isRunning,
+  jsonErrorAt,
+  JsonFileError,
+  jsonTempWriter,
+  linkOnPath,
+  listFiles,
+  lstat,
+  mergeRecoveryPointer,
+  mergeWorkspaceReceipt,
+  moveDir,
+  readJson,
+  readJsonFile,
+  readJsonOrNothing,
+  readMergeRecoveryPointer,
+  recoverRenames,
+  recoverReplaced,
+  registerMergeWorkspace,
+  removeUnchanged,
+  renameFolder,
+  replaceDir,
+  replaceUnchanged,
+  resolvedHashes,
+  sameTree,
+  sha256,
+  SKILL_LIMITS,
+  skillBudget,
+  SkillTooLargeError,
+  tempOwner,
+  writeJson,
+} from "./fs.ts";
+export {
+  type CachedClone,
+  cloneKey,
+  collisions,
+  fetchClone,
+  gitUrl,
+  hasCachedClone,
+  isCommitRef,
+  NO_GIT_REDIRECTS,
+  type Refusal,
+  refusals,
+  repoKey,
+  splitRepoPath,
+  withGitTree,
+} from "./gitcache.ts";
+export {
+  globBase,
+  globFilter,
+  GlobWorkLimitError,
+  MAX_GLOB_LENGTH,
+  splitHookPattern,
+} from "./glob.ts";
+export { expandPath, tildify, xdgDir } from "./home.ts";
+export { editJsonText } from "./jsonedit.ts";
+export {
+  type DesiredLink,
+  errorText,
+  linkTarget,
+  linkTargetDir,
+  makeLink,
+  readTargetManifest,
+  recordFile,
+  removeLink,
+  samePath,
+  type TargetReport,
+} from "./linker.ts";
+export {
+  create,
+  LOCK_MAX_AGE_MS,
+  LockHeldError,
+  lockText,
+  readLock,
+  syncRunning,
+  takeLock,
+} from "./lock.ts";
+export {
+  assertSegment,
+  findName,
+  GIT_FOLDER,
+  nameKey,
+  segmentProblem,
+  sourceIdProblem,
+} from "./names.ts";
+export {
+  createCappedFetch,
+  type FetchBudget,
+  fetchNpm,
+  guardedFetch,
+  parseNpmSpec,
+  registryUrl,
+  urlOrigin,
+} from "./npm.ts";
+export { tarFileSizes, zipEntries } from "./tar.ts";
+export { readTomlTable, setTomlTable } from "./tomledit.ts";

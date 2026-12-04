@@ -1,0 +1,23 @@
+import { defineConfig, type UserConfig } from "vite-plus";
+
+const config: UserConfig = defineConfig({
+  test: {
+    include: ["test/**/*.test.ts"],
+    // The sync engine tests run real git against local repositories.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
+    // On shared CI runners a test that races a timeout or a killed process can lose to a slow
+    // machine now and then. A retry runs it again in a fresh temporary folder.
+    retry: process.env.CI ? 2 : 0,
+  },
+  staged: {
+    "*": "vp check --fix",
+  },
+  fmt: { ignorePatterns: ["**/dist/**"] },
+  lint: {
+    ignorePatterns: ["**/dist/**"],
+    options: { typeAware: true, typeCheck: false },
+  },
+});
+
+export default config;
