@@ -25,6 +25,7 @@ import {
   changedFiles,
   type DesiredLink,
   dict,
+  errorMessage,
   errorText,
   globFilter,
   GlobWorkLimitError,
@@ -73,6 +74,7 @@ import {
   sourceFiles,
   syncSource,
 } from "./sources.ts";
+import type { SkillRecord } from "./skill-record.ts";
 import { type FileLink, loadState, sourceState, type State, StateFile } from "./state.ts";
 
 class PartialPruneError extends Error {
@@ -128,10 +130,17 @@ function removeFormerCopy(
     }
     throw error;
   } finally {
-    // Only while it is empty: a copy that could not go back stays in it.
-    try {
-      rmdirSync(work);
-    } catch {}
+    // A copy that could not go back stays in it.
+    removeEmptyDir(work);
+  }
+}
+
+/** Removes `dir` only while it is empty, so whatever a failed cleanup left in it stays. */
+function removeEmptyDir(dir: string) {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Not empty (or already gone): there is nothing to clean up.
   }
 }
 
@@ -205,9 +214,7 @@ async function pruneFormerTarget(
               if (dryRun) wouldRemove(aside);
               else {
                 rmSync(aside, { recursive: true, force: true });
-                try {
-                  rmdirSync(work);
-                } catch {}
+                removeEmptyDir(work);
                 delete manifest.links[name];
               }
               forgot = true;
@@ -225,9 +232,7 @@ async function pruneFormerTarget(
             } else renameSync(aside, path);
           }
           if (!dryRun) {
-            try {
-              rmdirSync(work);
-            } catch {}
+            removeEmptyDir(work);
             delete record.pruneAside;
           }
           forgot = true;
@@ -302,8 +307,7 @@ function independentSkill(path: string, former: ReadonlySet<string>): boolean {
     let parent = parse(path).root;
     let parts = path.slice(parent.length).split(separator);
     let links = 0;
-    while (parts.length > 0) {
-      const part = parts.shift()!;
+    for (let part = parts.shift(); part !== undefined; part = parts.shift()) {
       if (!part || part === ".") continue;
       if (part === "..") {
         parent = dirname(parent);
@@ -326,6 +330,7 @@ function independentSkill(path: string, former: ReadonlySet<string>): boolean {
     }
     return true;
   } catch {
+    // A path that cannot be resolved cannot be read by an agent either.
     return false;
   }
 }
@@ -462,6 +467,7 @@ export function sweepJsonTemps(dir: string) {
   try {
     names = readdirSync(dir);
   } catch {
+    // No folder, nothing to sweep.
     return;
   }
   for (const name of names) {
@@ -470,7 +476,7 @@ export function sweepJsonTemps(dir: string) {
     const age = Date.now() - (lstat(file)?.mtimeMs ?? Date.now());
     const writer = jsonTempWriter(name);
     const mine = writer?.owner === tempOwner();
-    if ((mine && !isRunning(writer!.pid)) || age > JSON_TEMP_MAX_AGE_MS)
+    if ((mine && !isRunning(writer.pid)) || age > JSON_TEMP_MAX_AGE_MS)
       rmSync(file, { force: true });
   }
 }
@@ -497,19 +503,25 @@ async function unmatchedHooks(
   results: SourceResult[],
 ): Promise<string[]> {
   const warnings: string[] = [];
+  const sources = new Map(loaded.sources.map((source) => [source.id, source]));
   const files = new Map<string, Promise<string[]>>();
-  const filesOf = (result: SourceResult) => {
-    const source = loaded.sources.find((candidate) => candidate.id === result.id)!;
-    if (!files.has(result.id)) files.set(result.id, sourceFiles(places, source, result));
-    return files.get(result.id)!;
+  const filesOf = (source: Source, result: SourceResult) => {
+    let list = files.get(result.id);
+    if (!list) {
+      list = sourceFiles(places, source, result);
+      files.set(result.id, list);
+    }
+    return list;
   };
   for (const hook of loaded.root.hooks)
     for (const pattern of hook.on) {
       await yieldToWatchdog();
       const { id, glob } = splitHookPattern(pattern);
-      const named = results.filter(
-        (result) => (id === "*" || result.id === id) && !result.error && result.skills.length > 0,
-      );
+      const named = results.flatMap((result) => {
+        const source = sources.get(result.id);
+        const fetched = (id === "*" || result.id === id) && !result.error;
+        return source && fetched && result.skills.length > 0 ? [{ source, result }] : [];
+      });
       if (id !== "*" && !results.some((result) => result.id === id)) {
         if (!loaded.failed?.length)
           warnings.push(`hook ${hook.name}: "${pattern}" names no source "${id}"`);
@@ -519,8 +531,8 @@ async function unmatchedHooks(
       let matched = named.length === 0;
       const matches = globFilter(glob, `hook ${hook.name}: glob`);
       try {
-        for (const result of named) {
-          const list = await filesOf(result);
+        for (const { source, result } of named) {
+          const list = await filesOf(source, result);
           if (list.some(matches)) matched = true;
           example ??= list.find((file) => /(^|\/)SKILL\.md$/.test(file)) ?? list[0];
           if (matched) break;
@@ -543,10 +555,13 @@ async function unmatchedHooks(
  * finds out, such as a working clone held back or waiting for review, or a source that failed, is
  * carried over from the last run for them, so `status` keeps showing it.
  */
+type LastRun = Pick<Report, "sources"> & Partial<Pick<Report, "held" | "pending">>;
+
 function carryOver(places: Places, report: Report, only: string) {
   const raw = readJsonOrNothing(placePaths(places).lastRun());
   if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.sources)) return;
-  const last = raw as unknown as Report;
+  // last-run.json is a report this program wrote; the version and the sources list were checked.
+  const last = raw as LastRun;
   for (const [i, entry] of report.sources.entries()) {
     if (entry.id === only || entry.status !== "offline") continue;
     const before = last.sources.find((source) => source.id === entry.id);
@@ -639,16 +654,20 @@ function renamedFrom(
   state: State,
   winners: ReadonlyMap<string, DesiredLink>,
   name: string,
-): string | undefined {
+): { from: string; record: SkillRecord } | undefined {
   if (state.skills[name]) return undefined;
-  return Object.keys(state.skills).find(
-    (old) =>
+  const found = Object.entries(state.skills).find(
+    ([old, record]) =>
       !winners.has(old) &&
       nameKey(old) === nameKey(name) &&
-      state.skills[old]!.source === winners.get(name)?.source,
+      record.source === winners.get(name)?.source,
   );
+  return found && { from: found[0], record: found[1] };
 }
 
+function latestTime(previous: string | undefined, next: string): string;
+function latestTime(previous: string, next?: string): string;
+function latestTime(previous?: string, next?: string): string | undefined;
 function latestTime(previous?: string, next?: string): string | undefined {
   return previous === undefined || (next !== undefined && next > previous) ? next : previous;
 }
@@ -659,7 +678,7 @@ function checkpointSkillChanges(state: State, result: SourceResult, now: string)
   const changes = ((state.skillChanges ??= dict())[result.id] ??= { skills: dict() });
   if (all) changes.all = latestTime(changes.all, now);
   for (const name of [...result.updated, ...result.added])
-    changes.skills[name] = latestTime(changes.skills[name], now)!;
+    changes.skills[name] = latestTime(changes.skills[name], now);
 }
 
 function recordSkills(
@@ -677,13 +696,13 @@ function recordSkills(
       // Renamed only in case or Unicode form: the same skill, so it keeps when it arrived.
       const old = renamedFrom(state, winners, name);
       const changedAt = touched ?? now;
-      const addedAt = old === undefined ? publishedAt : state.skills[old]!.addedAt;
+      const addedAt = old === undefined ? publishedAt : old.record.addedAt;
       state.skills[name] = { source: link.source, dir: link.target, addedAt, changedAt };
       changed = latestTime(changed, changedAt);
     } else if (record.source !== link.source || record.dir !== link.target || touched) {
       const changedAt =
         record.source === link.source && record.dir === link.target
-          ? latestTime(record.changedAt, touched)!
+          ? latestTime(record.changedAt, touched)
           : now;
       Object.assign(record, { source: link.source, dir: link.target, changedAt });
       changed = latestTime(changed, changedAt);
@@ -712,7 +731,7 @@ async function postToHub(
     });
     return response.ok ? undefined : `hub ${hub} answered ${response.status}`;
   } catch (error) {
-    return `hub ${hub}: ${(error as Error).message}`;
+    return `hub ${hub}: ${errorMessage(error)}`;
   }
 }
 
@@ -846,18 +865,20 @@ async function runSync(
         fileLinks: state.links,
       };
       doing = `fetching ${source.id}`;
+      let result: SourceResult;
       try {
-        results.push(await syncSource(source, sourceState(state, source), ctx));
+        result = await syncSource(source, sourceState(state, source), ctx);
       } catch (error) {
         signal.throwIfAborted();
-        results.push({ ...failedResult(source, errorText(error)), skills: lastLinked(source.id) });
+        result = { ...failedResult(source, errorText(error)), skills: lastLinked(source.id) };
       }
+      results.push(result);
       // Saved as each source is done: a sync stopped later (its time limit, a kill) leaves no copy
       // in the store at a version state.json does not record. Its changes stay due to the hooks
       // until they run, so a sync stopped first leaves them to the next.
       if (!dryRun) {
-        checkpointSkillChanges(state, results.at(-1)!, startedAt);
-        const changes = changesOf(results.at(-1)!);
+        checkpointSkillChanges(state, result, startedAt);
+        const changes = changesOf(result);
         if (loaded.root.hooks.length > 0 && changes.length > 0)
           state.hooksDue = [...new Set([...(state.hooksDue ?? []), ...changes])];
         stateFile.save();
@@ -1061,8 +1082,10 @@ async function runSync(
       try {
         const key = real(dir);
         const report = reportsByDir.get(key);
+        const readers = agentsByDir.get(key);
         if (
           !report ||
+          !readers ||
           report.skipped ||
           report.errors.length ||
           report.foreign.includes(wanted.name)
@@ -1071,7 +1094,6 @@ async function runSync(
         const planned =
           dryRun && (report.created.includes(wanted.name) || report.replaced.includes(wanted.name));
         const file = join(planned ? wanted.target : resolve(dir, wanted.name), "SKILL.md");
-        const readers = agentsByDir.get(key) ?? [];
         const plannedCopy = planned && options.copy;
         if (plannedCopy) {
           if (!resolvedHashes(places, wanted.target, wanted.root)["SKILL.md"]) return false;
@@ -1083,7 +1105,7 @@ async function runSync(
           )
             return false;
         }
-        if (!agentsByDir.get(key)?.has("gemini-cli")) return true;
+        if (!readers.has("gemini-cli")) return true;
         const found = await resolveSource(dirname(file));
         try {
           return found.skills.some((skill) => skill.path === ".");
@@ -1242,8 +1264,8 @@ async function runSync(
         ...entries.shadowed,
       ],
       renamed: [...winners.keys()].flatMap((name) => {
-        const from = renamedFrom(state, winners, name);
-        return from === undefined ? [] : [{ from, to: name }];
+        const old = renamedFrom(state, winners, name);
+        return old === undefined ? [] : [{ from: old.from, to: name }];
       }),
       edited: results.flatMap((result) =>
         result.edited.map((entry) => ({ source: result.id, ...entry })),
@@ -1391,12 +1413,12 @@ function adoptCopyEdits(
           const through = files.find(
             (file) => linkOnPath(copy, file) || linkOnPath(record.target, file),
           );
+          const { root } = record;
           const outside =
-            record.root !== undefined &&
-            !inside(realpathSync(record.root), realpathSync(record.target));
+            root !== undefined && !inside(realpathSync(root), realpathSync(record.target));
           if (through !== undefined || outside) {
             said.push(
-              `${tildify(copy)} has local edits that could not be moved: ${outside ? `${tildify(record.target)} is outside ${tildify(record.root!)}` : `${through} is behind a link in ${tildify(record.target)}`}`,
+              `${tildify(copy)} has local edits that could not be moved: ${outside ? `${tildify(record.target)} is outside ${tildify(root)}` : `${through} is behind a link in ${tildify(record.target)}`}`,
             );
             continue;
           }
