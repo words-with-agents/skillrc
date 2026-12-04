@@ -1,0 +1,3 @@
+# Glossary
+
+Presets: tech, inclusive
