@@ -1,6 +1,21 @@
 # skillrc
 
+<!-- automd:comark-badges packages=skillrc -->
+
+[![npm version](https://comark-ui.onmax.me/badge.svg?source=npm-version&package=skillrc&label=skillrc&icon=npm)](https://www.npmjs.com/package/skillrc)
+[![npm downloads](https://comark-ui.onmax.me/badge.svg?source=npm-downloads&package=skillrc&period=month&icon=npm)](https://www.npmjs.com/package/skillrc)
+[![CI](https://comark-ui.onmax.me/badge.svg?source=github-actions&repository=words-with-agents%2Fskillrc&workflow=ci.yml&icon=github)](https://github.com/words-with-agents/skillrc/actions/workflows/ci.yml)
+[![license: MIT](https://comark-ui.onmax.me/badge.svg?label=license&value=MIT)](./LICENSE)
+
+<!-- /automd -->
+
+[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=skillrc.loadsheet.dev)](https://skillrc.loadsheet.dev)
+
 A library that writes coding agents' config files and syncs skills, hooks and MCP servers into every agent from git, npm and local folders. It has no CLI and parses no arguments. [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it.
+
+[Docs](https://skillrc.loadsheet.dev) · [Installation](https://skillrc.loadsheet.dev/guide/installation) · [Config files](https://skillrc.loadsheet.dev/guide/config-files) · [Fetching](https://skillrc.loadsheet.dev/guide/fetching) · [Definitions](https://skillrc.loadsheet.dev/guide/definitions) · [Sync](https://skillrc.loadsheet.dev/guide/sync) · [API](https://skillrc.loadsheet.dev/reference/api) · [For agents](https://skillrc.loadsheet.dev/guide/agents)
+
+## Install
 
 ```sh
 npm install skillrc
@@ -54,4 +69,6 @@ The library writes only when its caller asks.
 
 `skillrc/sync` bundles the [`skills`](https://www.npmjs.com/package/skills) package and the code it bundles with it. When you redistribute a standalone build that bundles `skillrc/sync`, include the package's `dist/third-party` directory alongside the resulting bundle. It holds the licenses and notices for the vendored code.
 
-MIT licensed.
+## License
+
+MIT
