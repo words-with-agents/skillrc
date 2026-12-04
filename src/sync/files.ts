@@ -432,10 +432,18 @@ function removeStale(run: LinkRun) {
       !report.errors.some((error) => error.startsWith(tildify(path)))
     )
       continue;
+    let stat;
     try {
-      // Inside the try: a parent folder replaced by a file makes lstat throw ENOTDIR.
-      const stat = lstat(path);
-      if (!stat) continue;
+      stat = lstat(path);
+    } catch (error) {
+      // A parent folder replaced by a file: report it and keep the record for the next run.
+      if (!isErrno(error, "ENOTDIR")) throw error;
+      report.errors.push(`${tildify(path)}: ${errorText(error)}`);
+      next[path] = recorded;
+      continue;
+    }
+    if (!stat) continue;
+    try {
       const ours =
         recorded.link === "symlink"
           ? stat.isSymbolicLink() && samePath(linkTarget(path), recorded.target)
@@ -545,6 +553,16 @@ export function linkFiles(
   return report;
 }
 
+/** Whether the copy is still a file; a parent folder replaced by a file leaves it to `removeStale`. */
+function copyStillFile(path: string): boolean {
+  try {
+    return lstat(path)?.isFile() ?? false;
+  } catch (error) {
+    if (isErrno(error, "ENOTDIR")) return false;
+    throw error;
+  }
+}
+
 /**
  * An edited copy (`--copy`) in an agent's folder is an edit of its item: it goes into the file
  * the copy came from, in the store or the folder linked in place, so every agent gets it and sync
@@ -553,7 +571,7 @@ export function linkFiles(
 export function adoptFileCopyEdits(state: State, dryRun: boolean): string[] {
   const said: string[] = [];
   for (const [path, record] of Object.entries(state.links ?? {})) {
-    if (record.link !== "copy" || !record.hash || !lstat(path)?.isFile()) continue;
+    if (record.link !== "copy" || !record.hash || !copyStillFile(path)) continue;
     if (!existsSync(record.target)) continue;
     const now = hashOf(path);
     if (now === record.hash || hashOf(record.target) !== record.hash) continue;
