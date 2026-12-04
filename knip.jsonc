@@ -2,10 +2,10 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      // The three package entries come from tsdown.config.ts. Added here: the fetch adapter that
-      // config injects into the bundled skills copy, and the tests.
-      "entry": ["src/sync/skills-fetch.ts", "test/**/*.test.ts"],
-      "project": ["src/**/*.ts", "test/**/*.ts"],
+      // The three package entries come from tsdown.config.ts. Added here: the tests. A `!` marks the
+      // patterns that `knip --production` uses.
+      "entry": ["test/**/*.test.ts"],
+      "project": ["src/**/*.ts!", "test/**/*.ts"],
       // `script` gives a test a pseudo-terminal; util-linux ships it.
       "ignoreBinaries": ["script"],
     },
