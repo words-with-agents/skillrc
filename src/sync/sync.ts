@@ -805,6 +805,602 @@ function lastLinked(state: State, id: string) {
     .map(([name, record]) => ({ name, dir: record.dir }));
 }
 
+/** Moves the edits made in skill and file copies into their sources. Returns whether any is pending. */
+function adoptEdits(run: Run): boolean {
+  // Before the sources look for local edits, so they find the ones made in a copy.
+  const adoptedSkillEdits = adoptCopyEdits(
+    run.places,
+    run.targets.map((target) => target.dir),
+    run.dryRun,
+    run.adoptionErrors,
+    run.previewLimitations,
+  );
+  const adoptedFileEdits = adoptFileCopyEdits(run.state, run.dryRun);
+  run.warnings.push(...adoptedSkillEdits, ...adoptedFileEdits);
+  if (run.dryRun) run.previewLimitations.push(...adoptedFileEdits);
+  return run.previewLimitations.length > 0;
+}
+
+const fetchedNow = (run: Run, source: Source) =>
+  !run.offline && (run.options.only === undefined || run.options.only === source.id);
+
+/** A source that changed kind from a vendored one to a linked one drops its vendored copies. */
+function retireOnKindChange(run: Run, source: Source) {
+  const before = run.state.sources[source.id];
+  if (!before || !isVendoredKind(before.kind) || isVendoredKind(source.kind)) return;
+  // Linked in place now: the vendored copies go, and edited ones are kept in the backup.
+  const why = `${source.id} is a ${source.kind === "clone" ? "working clone" : "local folder"} now`;
+  if (run.dryRun) run.warnings.push(`${why}; sync removes its vendored copies`);
+  else
+    try {
+      run.warnings.push(...retireStore(run.places, source.id, run.state, run.backupRoot, why));
+    } catch (error) {
+      run.warnings.push(`${why}, but its vendored copies stay: ${errorText(error)}`);
+    }
+}
+
+async function fetchSource(
+  run: Run,
+  source: Source,
+  prefetch: NonNullable<Run["prefetch"]>,
+): Promise<SourceResult> {
+  const ctx = {
+    places: run.places,
+    signal: run.signal,
+    kinds: run.host.kinds,
+    offline: !fetchedNow(run, source),
+    offlineRequested: run.offline,
+    dryRun: run.dryRun,
+    apply: run.options.apply === source.id,
+    cacheDir: run.cacheDir,
+    fetchGit: prefetch.fetch,
+    storeDir: placePaths(run.places).store(source.id),
+    now: run.startedAt,
+    fileLinks: run.state.links,
+  };
+  run.doing = `fetching ${source.id}`;
+  try {
+    return await syncSource(source, sourceState(run.state, source), ctx);
+  } catch (error) {
+    run.signal.throwIfAborted();
+    return { ...failedResult(source, errorText(error)), skills: lastLinked(run.state, source.id) };
+  }
+}
+
+/** Fetches every source of the plan, one after the other, saving state as each is done. */
+async function syncSources(run: Run) {
+  const prefetch = prefetchGitSources(
+    run.places,
+    run.loaded.sources.filter((source) => fetchedNow(run, source)),
+    run.cacheDir,
+    run.dryRun,
+  );
+  run.prefetch = prefetch;
+  for (const source of run.loaded.sources) {
+    await yieldToWatchdog();
+    run.signal.throwIfAborted();
+    try {
+      checkStoreRecovery(run.places, source.id, run.host.command);
+    } catch (error) {
+      run.results.push({
+        ...failedResult(source, errorText(error)),
+        skills: lastLinked(run.state, source.id),
+      });
+      continue;
+    }
+    retireOnKindChange(run, source);
+    const result = await fetchSource(run, source, prefetch);
+    run.results.push(result);
+    // Saved as each source is done: a sync stopped later (its time limit, a kill) leaves no copy
+    // in the store at a version state.json does not record. Its changes stay due to the hooks
+    // until they run, so a sync stopped first leaves them to the next.
+    if (!run.dryRun) {
+      checkpointSkillChanges(run.state, result, run.startedAt);
+      const changes = changesOf(result);
+      if (run.loaded.root.hooks.length > 0 && changes.length > 0)
+        run.state.hooksDue = [...new Set([...(run.state.hooksDue ?? []), ...changes])];
+      run.stateFile.save();
+    }
+    run.signal.throwIfAborted();
+  }
+}
+
+/** Retires, or keeps as last synced, the sources in the state that the manifest no longer declares. */
+function carryMissingSources(run: Run) {
+  const missing = Object.keys(run.state.sources).filter(
+    (id) => !run.loaded.sources.some((source) => source.id === id),
+  );
+  if (missing.length > 0 && run.loaded.failed?.length) {
+    // An extended manifest did not load, so these may still be declared there: keep them.
+    for (const id of missing) {
+      run.keepFiles.add(id);
+      for (const skill of lastLinked(run.state, id))
+        run.carried.push({ name: skill.name, target: skill.dir, source: id });
+    }
+    run.warnings.push(
+      `kept ${missing.join(", ")} as last synced, because ${run.loaded.failed.join(", ")} did not load`,
+    );
+  } else {
+    for (const id of missing)
+      try {
+        checkStoreRecovery(run.places, id, run.host.command);
+        if (!run.dryRun)
+          run.warnings.push(
+            ...retireStore(
+              run.places,
+              id,
+              run.state,
+              run.backupRoot,
+              `${id} is no longer in the manifest`,
+            ),
+          );
+      } catch (error) {
+        run.keepFiles.add(id);
+        for (const skill of lastLinked(run.state, id))
+          run.carried.push({ name: skill.name, target: skill.dir, source: id });
+        run.warnings.push(
+          `${id} is no longer in the manifest, but its store stays: ${errorText(error)}`,
+        );
+      }
+  }
+}
+
+const previewOf = (run: Run) => (run.dryRun ? run.options.previewSkills : undefined);
+
+/**
+ * First source with a name wins; later ones are shadowed. Names that differ only by case or
+ * Unicode normalization count as one, since macOS and Windows keep them in one folder.
+ */
+function chooseWinners(run: Run) {
+  const preview = previewOf(run);
+  const moved =
+    !run.dryRun &&
+    run.options.initBackups?.(
+      run.results,
+      Object.entries(run.state.links ?? {}).filter(
+        ([, { source }]) =>
+          run.keepFiles.has(source) || run.results.some((r) => r.id === source && r.error),
+      ),
+      run.agents,
+    );
+  if (moved) {
+    for (const result of run.results) {
+      result.skills = result.skills.filter(({ dir }) => existsSync(join(dir, "SKILL.md")));
+      result.files = result.files.filter(({ file }) => existsSync(file));
+    }
+  }
+  for (const result of run.results) {
+    for (const skill of result.skills) {
+      if (preview?.omit(skill.dir)) continue;
+      // ~/.claude/skills/<program> is the plugin that carries Claude Code's hooks (entrysync.ts).
+      if (
+        run.host.kinds["claude-code"]?.agentHooks?.style === "plugin" &&
+        nameKey(skill.name) === nameKey(claudePluginName(run.places))
+      ) {
+        run.warnings.push(
+          `${result.id}: the skill ${skill.name} is not linked: ${run.places.program} keeps that name for the plugin that carries Claude Code's hooks`,
+        );
+        continue;
+      }
+      const winner = run.byKey.get(nameKey(skill.name));
+      if (winner) {
+        if (winner.source !== result.id)
+          run.shadowed.push({ skill: skill.name, winner: winner.source, loser: result.id });
+        continue;
+      }
+      const link: DesiredLink = {
+        name: skill.name,
+        target: skill.dir,
+        source: result.id,
+        ...(skill.root ? { root: skill.root } : {}),
+      };
+      run.winners.set(skill.name, link);
+      run.byKey.set(nameKey(skill.name), link);
+      if (skill.retainedRemoval) run.retainedRemovals.add(link);
+    }
+  }
+  for (const link of run.carried)
+    if (
+      !preview?.omit(link.target) &&
+      (!moved || existsSync(join(link.target, "SKILL.md"))) &&
+      !run.byKey.has(nameKey(link.name))
+    ) {
+      run.winners.set(link.name, link);
+      run.byKey.set(nameKey(link.name), link);
+    }
+}
+
+/** What a dry run's preview hands its caller to confirm: the links the run would make. */
+function inspectPreview(run: Run, desired: DesiredLink[], pendingCopyEdits: boolean) {
+  const preview = previewOf(run);
+  if (preview?.inspectConfirmed && pendingCopyEdits) {
+    preview.inspectConfirmed([], true);
+  } else if (preview?.inspectConfirmed) {
+    const confirmed = new Set(
+      run.results
+        .filter(
+          ({ status, previewLimitation }) =>
+            status !== "error" && status !== "offline" && !previewLimitation,
+        )
+        .map(({ id }) => id),
+    );
+    preview.inspectConfirmed(
+      desired.filter((link) => confirmed.has(link.source) && !run.retainedRemovals.has(link)),
+      false,
+    );
+  }
+}
+
+/** One folder that can't be written must not stop the others. */
+function linkInto(run: Run, dir: string, links: DesiredLink[]): TargetReport {
+  try {
+    return linkTargetDir(run.places, dir, links, { copy: run.options.copy, dryRun: run.dryRun });
+  } catch (error) {
+    return {
+      dir,
+      created: [],
+      replaced: [],
+      removed: [],
+      foreign: [],
+      warnings: [],
+      errors: [`${tildify(dir)}: ${errorText(error)}`],
+    };
+  }
+}
+
+/** Links the winners into each agent folder and prunes the former ones. Returns when it linked. */
+async function linkSkills(run: Run, pendingCopyEdits: boolean): Promise<string> {
+  if (run.targets.length === 0)
+    run.warnings.push(
+      run.loaded.root.agents === "all"
+        ? `no agent is installed here, so no skills were linked: "agents": "all" means every agent whose folder is in your home, such as ~/.claude for Claude Code. Install one, or name agents in the manifest (\`${run.places.program} agents\` lists the ids)`
+        : "none of the manifest's agents has a global skills folder, so no skills were linked",
+    );
+  const desired = [...run.winners.values()];
+  inspectPreview(run, desired, pendingCopyEdits);
+  run.doing = "linking skills into agent folders";
+  run.targetReports = run.targets.map((target) => linkInto(run, target.dir, desired));
+  const publishedAt = new Date().toISOString();
+  await pruneFormerTargets(run);
+  return publishedAt;
+}
+
+/** Skills linked in place keep their SKILL.md as it is, and a link there is skipped by these. */
+function warnLinkedSkillMd(run: Run) {
+  const strict = Object.entries(SKIP_LINKED_SKILL_MD)
+    .filter(([id]) => run.targets.some((target) => target.agents.includes(id)))
+    .map(([, name]) => name);
+  if (strict.length > 0 && !run.options.copy)
+    for (const result of run.results) {
+      if (result.kind !== "local" && result.kind !== "clone") continue;
+      for (const skill of result.skills)
+        if (
+          run.winners.get(skill.name)?.source === result.id &&
+          lstat(join(skill.dir, "SKILL.md"))?.isSymbolicLink()
+        )
+          run.warnings.push(
+            `${result.id}: ${strict.join(" and ")} won't load ${skill.name}: its SKILL.md is a symlink (${tildify(join(skill.dir, "SKILL.md"))}); make it a regular file, or sync with --copy`,
+          );
+    }
+}
+
+const sourceWon = (run: Run, result: SourceResult, skill: string) =>
+  run.winners.get(skill)?.source === result.id;
+
+/** A dry run says what it could not model: the sources' own limits and the copies an update may refresh. */
+function notePreviewLimits(run: Run) {
+  if (run.dryRun)
+    for (const { previewLimitation } of run.results)
+      if (previewLimitation) run.previewLimitations.push(previewLimitation);
+  if (run.dryRun && run.options.copy) {
+    for (const result of run.results) {
+      if (!isVendoredKind(result.kind)) continue;
+      for (const skill of result.updated) {
+        const copyMayBeRefreshed = run.targetReports.some(
+          (target) =>
+            !target.former &&
+            !target.skipped &&
+            !target.created.includes(skill) &&
+            !target.replaced.includes(skill) &&
+            !target.foreign.includes(skill),
+        );
+        if (copyMayBeRefreshed && sourceWon(run, result, skill))
+          run.previewLimitations.push(
+            `the incoming update to ${skill} (${result.id}) may refresh skill copies not listed under replacements`,
+          );
+      }
+    }
+  }
+}
+
+/** Follows links, so two spellings of one folder compare equal. */
+function realDir(dir: string) {
+  let path = dir;
+  try {
+    if (existsSync(dir)) path = realpathSync.native(dir);
+  } catch {
+    // Windows opens the folder to resolve it, which an ACL that denies writing refuses; the
+    // folder is still reported by the link step.
+  }
+  return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
+function directoryIdentity(dir: string) {
+  try {
+    const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (stat?.isDirectory() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What `usableCopy` knows about the folders of this run, by real path. */
+interface FolderIndex {
+  former: ReadonlySet<string>;
+  reportsByDir: ReadonlyMap<string, TargetReport>;
+  agentsByDir: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+async function usableCopy(run: Run, folders: FolderIndex, dir: string, wanted: DesiredLink) {
+  try {
+    const key = realDir(dir);
+    const report = folders.reportsByDir.get(key);
+    const readers = folders.agentsByDir.get(key);
+    if (
+      !report ||
+      !readers ||
+      report.skipped ||
+      report.errors.length ||
+      report.foreign.includes(wanted.name)
+    )
+      return false;
+    const planned =
+      run.dryRun && (report.created.includes(wanted.name) || report.replaced.includes(wanted.name));
+    const file = join(planned ? wanted.target : resolve(dir, wanted.name), "SKILL.md");
+    const plannedCopy = planned && run.options.copy;
+    if (plannedCopy) {
+      if (!resolvedHashes(run.places, wanted.target, wanted.root)["SKILL.md"]) return false;
+    } else {
+      if (!independentSkill(file, folders.former)) return false;
+      if (
+        [...readers].some((agent) => Object.hasOwn(SKIP_LINKED_SKILL_MD, agent)) &&
+        lstat(file)?.isSymbolicLink()
+      )
+        return false;
+    }
+    if (!readers.has("gemini-cli")) return true;
+    const found = await resolveSource(dirname(file));
+    try {
+      return found.skills.some((skill) => skill.path === ".");
+    } finally {
+      await found.dispose();
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Links the program made in folders it no longer links into are removed. A folder that is a
+ * link, or another path to a current target, is left alone.
+ */
+async function pruneFormerTargets(run: Run) {
+  const current = new Set(run.targets.map((target) => realDir(target.dir)));
+  const currentIdentities = new Set(run.targets.map(({ dir }) => directoryIdentity(dir)));
+  currentIdentities.delete(undefined);
+  // Two spellings of one folder (a link in a parent folder) are one former folder, pruned once
+  // with every replacement either spelling has.
+  const formerDirs = new Map<string, string>();
+  for (const dir of run.host.formerTargets(run.targets)) {
+    const key = realDir(dir);
+    if (
+      lstat(dir)?.isDirectory() &&
+      !current.has(key) &&
+      !currentIdentities.has(directoryIdentity(dir)) &&
+      !formerDirs.has(key) &&
+      existsSync(join(dir, recordFile(run.places)))
+    )
+      formerDirs.set(key, dir);
+  }
+  const replacements = new Map<string, Set<string>>();
+  for (const [dir, next] of run.host.replacementTargets?.(run.targets) ?? []) {
+    const known = replacements.get(realDir(dir));
+    if (known) for (const target of next) known.add(target);
+    else replacements.set(realDir(dir), new Set(next));
+  }
+  const agentsByDir = new Map<string, Set<string>>();
+  for (const { dir, agents } of run.targets) {
+    const key = realDir(dir);
+    const readers = agentsByDir.get(key) ?? new Set<string>();
+    for (const agent of agents) readers.add(agent);
+    agentsByDir.set(key, readers);
+  }
+  const folders: FolderIndex = {
+    former: new Set(formerDirs.keys()),
+    reportsByDir: new Map(run.targetReports.map((report) => [realDir(report.dir), report])),
+    agentsByDir,
+  };
+  for (const [key, dir] of formerDirs) {
+    const next = replacements.get(key);
+    // A skill stays in its former folder while a folder that replaces it has no usable copy.
+    const keep = async (name: string) => {
+      const wanted = run.byKey.get(nameKey(name));
+      if (!next || !wanted) return false;
+      for (const target of next) if (!(await usableCopy(run, folders, target, wanted))) return true;
+      return false;
+    };
+    run.targetReports.push(await pruneFormerTarget(run.places, dir, keep, run.dryRun));
+  }
+}
+
+/** The sorted, distinct values of a list. */
+const sortedSet = (values: Iterable<string>) => [...new Set(values)].sort();
+
+async function buildReport(
+  run: Run,
+  fileLinks: ReturnType<typeof linkFiles>,
+  entries: ReturnType<typeof syncEntries>,
+  forks: Awaited<ReturnType<typeof checkForks>>,
+): Promise<Report> {
+  const forked = new Set(Object.keys(run.loaded.root.forks).map(nameKey));
+  const linkedItem = (source: string, item: string) =>
+    fileLinks.links.some((link) => link.source === source && link.item === item);
+  return {
+    version: 1,
+    host: hostname(),
+    program: { name: run.places.program, version: run.host.version },
+    manifest: run.manifest,
+    startedAt: run.startedAt,
+    finishedAt: run.startedAt,
+    dryRun: run.dryRun,
+    offline: run.offline,
+    ok: true,
+    ...(run.dryRun ? { previewLimitations: run.previewLimitations } : {}),
+    sources: run.results.map(
+      ({ skills: _skills, files: _files, previewLimitation: _previewLimitation, ...rest }) => rest,
+    ),
+    skills: {
+      total: run.winners.size,
+      names: [...run.winners.keys()].sort(),
+      added: sortedSet(run.targetReports.flatMap((target) => target.created)),
+      removed: sortedSet(run.targetReports.flatMap((target) => target.removed)),
+      updated: sortedSet(
+        run.results.flatMap((result) =>
+          result.updated.filter((skill) => sourceWon(run, result, skill)),
+        ),
+      ),
+    },
+    files: {
+      total: fileLinks.links.length,
+      links: fileLinks.links,
+      added: fileLinks.created,
+      updated: sortedSet(
+        run.results.flatMap((result) =>
+          result.files
+            .filter((entry) => entry.updated)
+            .map((entry) => itemId(entry.kind, entry.path))
+            .filter((item) => linkedItem(result.id, item)),
+        ),
+      ),
+      removed: fileLinks.removed,
+      replaced: fileLinks.replaced,
+      adopted: fileLinks.adopted,
+      foreign: fileLinks.foreign,
+    },
+    entries: {
+      total: entries.total,
+      added: entries.added,
+      updated: entries.updated,
+      removed: entries.removed,
+      adopted: entries.adopted,
+      held: entries.held,
+      foreign: entries.foreign,
+      review: entries.review,
+      skipped: entries.skipped,
+    },
+    shadowed: [
+      ...run.shadowed.filter((entry) => !forked.has(nameKey(entry.skill))),
+      ...fileLinks.shadowed,
+      ...entries.shadowed,
+    ],
+    renamed: [...run.winners.keys()].flatMap((name) => {
+      const old = renamedFrom(run.state, run.winners, name);
+      return old === undefined ? [] : [{ from: old.from, to: name }];
+    }),
+    edited: run.results.flatMap((result) =>
+      result.edited.map((entry) => ({ source: result.id, ...entry })),
+    ),
+    held: run.results.flatMap((result) =>
+      result.held ? [{ source: result.id, ...result.held }] : [],
+    ),
+    pending: [
+      ...run.results.flatMap((result) =>
+        result.pending.map((entry) => ({ source: result.id, ...entry })),
+      ),
+      ...forks.updates.map((update) => ({ ...update, reason: "fork" as const })),
+    ],
+    targets: run.targetReports,
+    hooks: [],
+    warnings: [
+      ...run.warnings,
+      ...forks.warnings,
+      ...run.loaded.warnings,
+      ...run.results.flatMap((result) => result.warnings),
+      ...fileLinks.warnings,
+      ...entries.warnings,
+      ...(await unmatchedHooks(run.places, run.loaded, run.results)),
+    ],
+    errors: [
+      ...run.adoptionErrors,
+      ...run.results.flatMap((result) => (result.error ? [`${result.id}: ${result.error}`] : [])),
+      ...run.targetReports.flatMap((target) => target.errors),
+      ...fileLinks.errors,
+      ...entries.errors,
+    ],
+  };
+}
+
+/**
+ * A merge's conflict markers are in the copy agents use, as git leaves them in a working tree;
+ * until they are resolved and `merge` runs again, the skill is reported as held.
+ */
+function holdConflicts(run: Run, report: Report) {
+  for (const [name, conflict] of Object.entries(run.state.conflicts ?? {})) {
+    const files = unresolvedFiles(conflict);
+    if (files.length > 0)
+      report.held.push({
+        source: run.state.skills[name]?.source ?? itemSource(run.state, run.loaded, name) ?? name,
+        reason: `${name} has unresolved merge conflicts; resolve them, then run \`${run.places.program} merge ${name}\``,
+        files,
+      });
+  }
+}
+
+/** Records the linked skills in state.json, then runs the hooks the changes made due. */
+async function recordAndRunHooks(run: Run, report: Report, publishedAt: string) {
+  recordSkills(run.state, run.winners, run.startedAt, publishedAt);
+  run.stateFile.save();
+  run.doing = "running hooks";
+  report.hooks = await runHooks(
+    run.places,
+    run.host,
+    run.loaded,
+    [...new Set([...(run.state.hooksDue ?? []), ...run.results.flatMap(changesOf)])],
+    report,
+  );
+  run.signal.throwIfAborted();
+  delete run.state.hooksDue;
+  for (const hook of report.hooks)
+    if (hook.code !== 0) report.errors.push(`hook ${hook.name} exited with ${hook.code}`);
+  run.stateFile.save();
+}
+
+/** Writes last-run.json, then hands the report to `report.run` and the hub. */
+async function publishReport(run: Run, report: Report) {
+  await run.host.beforeReport?.(run.loaded, run.signal);
+  run.signal.throwIfAborted();
+  writeJson(placePaths(run.places).lastRun(), report);
+  if (run.loaded.root.report) {
+    run.doing = "running report.run";
+    const reportRun = await exec(run.loaded.root.report.run, [], {
+      shell: true,
+      input: JSON.stringify(report),
+      timeoutMs: 120_000,
+    });
+    if (reportRun.code !== 0)
+      report.warnings.push(
+        `report.run exited with ${reportRun.code}: ${(reportRun.stderr || reportRun.stdout).trim()}`,
+      );
+  }
+  if (run.loaded.root.hub) {
+    run.doing = "posting the report";
+    const failed = await postToHub(run.loaded.root.hub, report, run.signal);
+    run.signal.throwIfAborted();
+    if (failed) report.warnings.push(failed);
+  }
+  if (report.warnings.length) writeJson(placePaths(run.places).lastRun(), report);
+}
+
 async function runSync(
   places: Places,
   host: SyncHost,
@@ -884,337 +1480,11 @@ async function runSync(
       shadowed: [],
       targetReports: [],
     });
-    // Before the sources look for local edits, so they find the ones made in a copy.
-    const adoptedSkillEdits = adoptCopyEdits(
-      run.places,
-      run.targets.map((target) => target.dir),
-      run.dryRun,
-      run.adoptionErrors,
-      run.previewLimitations,
-    );
-    const adoptedFileEdits = adoptFileCopyEdits(run.state, run.dryRun);
-    run.warnings.push(...adoptedSkillEdits, ...adoptedFileEdits);
-    if (run.dryRun) run.previewLimitations.push(...adoptedFileEdits);
-    const pendingCopyEdits = run.previewLimitations.length > 0;
-    const fetchedNow = (source: Source) =>
-      !run.offline && (run.options.only === undefined || run.options.only === source.id);
-    const prefetch = prefetchGitSources(
-      run.places,
-      run.loaded.sources.filter(fetchedNow),
-      run.cacheDir,
-      run.dryRun,
-    );
-    run.prefetch = prefetch;
-    for (const source of run.loaded.sources) {
-      await yieldToWatchdog();
-      run.signal.throwIfAborted();
-      try {
-        checkStoreRecovery(run.places, source.id, run.host.command);
-      } catch (error) {
-        run.results.push({
-          ...failedResult(source, errorText(error)),
-          skills: lastLinked(run.state, source.id),
-        });
-        continue;
-      }
-      const before = run.state.sources[source.id];
-      if (before && isVendoredKind(before.kind) && !isVendoredKind(source.kind)) {
-        // Linked in place now: the vendored copies go, and edited ones are kept in the backup.
-        const why = `${source.id} is a ${source.kind === "clone" ? "working clone" : "local folder"} now`;
-        if (run.dryRun) run.warnings.push(`${why}; sync removes its vendored copies`);
-        else
-          try {
-            run.warnings.push(
-              ...retireStore(run.places, source.id, run.state, run.backupRoot, why),
-            );
-          } catch (error) {
-            run.warnings.push(`${why}, but its vendored copies stay: ${errorText(error)}`);
-          }
-      }
-      const ctx = {
-        places: run.places,
-        signal: run.signal,
-        kinds: run.host.kinds,
-        offline: !fetchedNow(source),
-        offlineRequested: run.offline,
-        dryRun: run.dryRun,
-        apply: run.options.apply === source.id,
-        cacheDir: run.cacheDir,
-        fetchGit: prefetch.fetch,
-        storeDir: placePaths(run.places).store(source.id),
-        now: run.startedAt,
-        fileLinks: run.state.links,
-      };
-      run.doing = `fetching ${source.id}`;
-      let result: SourceResult;
-      try {
-        result = await syncSource(source, sourceState(run.state, source), ctx);
-      } catch (error) {
-        run.signal.throwIfAborted();
-        result = {
-          ...failedResult(source, errorText(error)),
-          skills: lastLinked(run.state, source.id),
-        };
-      }
-      run.results.push(result);
-      // Saved as each source is done: a sync stopped later (its time limit, a kill) leaves no copy
-      // in the store at a version state.json does not record. Its changes stay due to the hooks
-      // until they run, so a sync stopped first leaves them to the next.
-      if (!run.dryRun) {
-        checkpointSkillChanges(run.state, result, run.startedAt);
-        const changes = changesOf(result);
-        if (run.loaded.root.hooks.length > 0 && changes.length > 0)
-          run.state.hooksDue = [...new Set([...(run.state.hooksDue ?? []), ...changes])];
-        run.stateFile.save();
-      }
-      run.signal.throwIfAborted();
-    }
-
-    // Sources in the state that the manifest no longer declares.
-    const missing = Object.keys(run.state.sources).filter(
-      (id) => !run.loaded.sources.some((source) => source.id === id),
-    );
-    if (missing.length > 0 && run.loaded.failed?.length) {
-      // An extended manifest did not load, so these may still be declared there: keep them.
-      for (const id of missing) {
-        run.keepFiles.add(id);
-        for (const skill of lastLinked(run.state, id))
-          run.carried.push({ name: skill.name, target: skill.dir, source: id });
-      }
-      run.warnings.push(
-        `kept ${missing.join(", ")} as last synced, because ${run.loaded.failed.join(", ")} did not load`,
-      );
-    } else {
-      for (const id of missing)
-        try {
-          checkStoreRecovery(run.places, id, run.host.command);
-          if (!run.dryRun)
-            run.warnings.push(
-              ...retireStore(
-                run.places,
-                id,
-                run.state,
-                run.backupRoot,
-                `${id} is no longer in the manifest`,
-              ),
-            );
-        } catch (error) {
-          run.keepFiles.add(id);
-          for (const skill of lastLinked(run.state, id))
-            run.carried.push({ name: skill.name, target: skill.dir, source: id });
-          run.warnings.push(
-            `${id} is no longer in the manifest, but its store stays: ${errorText(error)}`,
-          );
-        }
-    }
-
-    // First source with a name wins; later ones are shadowed. Names that differ only by case or
-    // Unicode normalization count as one, since macOS and Windows keep them in one folder.
-    const preview = run.dryRun ? run.options.previewSkills : undefined;
-    const moved =
-      !run.dryRun &&
-      run.options.initBackups?.(
-        run.results,
-        Object.entries(run.state.links ?? {}).filter(
-          ([, { source }]) =>
-            run.keepFiles.has(source) || run.results.some((r) => r.id === source && r.error),
-        ),
-        run.agents,
-      );
-    if (moved) {
-      for (const result of run.results) {
-        result.skills = result.skills.filter(({ dir }) => existsSync(join(dir, "SKILL.md")));
-        result.files = result.files.filter(({ file }) => existsSync(file));
-      }
-    }
-    for (const result of run.results) {
-      for (const skill of result.skills) {
-        if (preview?.omit(skill.dir)) continue;
-        // ~/.claude/skills/<program> is the plugin that carries Claude Code's hooks (entrysync.ts).
-        if (
-          run.host.kinds["claude-code"]?.agentHooks?.style === "plugin" &&
-          nameKey(skill.name) === nameKey(claudePluginName(run.places))
-        ) {
-          run.warnings.push(
-            `${result.id}: the skill ${skill.name} is not linked: ${run.places.program} keeps that name for the plugin that carries Claude Code's hooks`,
-          );
-          continue;
-        }
-        const winner = run.byKey.get(nameKey(skill.name));
-        if (winner) {
-          if (winner.source !== result.id)
-            run.shadowed.push({ skill: skill.name, winner: winner.source, loser: result.id });
-          continue;
-        }
-        const link: DesiredLink = {
-          name: skill.name,
-          target: skill.dir,
-          source: result.id,
-          ...(skill.root ? { root: skill.root } : {}),
-        };
-        run.winners.set(skill.name, link);
-        run.byKey.set(nameKey(skill.name), link);
-        if (skill.retainedRemoval) run.retainedRemovals.add(link);
-      }
-    }
-    for (const link of run.carried)
-      if (
-        !preview?.omit(link.target) &&
-        (!moved || existsSync(join(link.target, "SKILL.md"))) &&
-        !run.byKey.has(nameKey(link.name))
-      ) {
-        run.winners.set(link.name, link);
-        run.byKey.set(nameKey(link.name), link);
-      }
-
-    if (run.targets.length === 0)
-      run.warnings.push(
-        run.loaded.root.agents === "all"
-          ? `no agent is installed here, so no skills were linked: "agents": "all" means every agent whose folder is in your home, such as ~/.claude for Claude Code. Install one, or name agents in the manifest (\`${run.places.program} agents\` lists the ids)`
-          : "none of the manifest's agents has a global skills folder, so no skills were linked",
-      );
-    const desired = [...run.winners.values()];
-    if (preview?.inspectConfirmed && pendingCopyEdits) {
-      preview.inspectConfirmed([], true);
-    } else if (preview?.inspectConfirmed) {
-      const confirmed = new Set(
-        run.results
-          .filter(
-            ({ status, previewLimitation }) =>
-              status !== "error" && status !== "offline" && !previewLimitation,
-          )
-          .map(({ id }) => id),
-      );
-      preview.inspectConfirmed(
-        desired.filter((link) => confirmed.has(link.source) && !run.retainedRemovals.has(link)),
-        false,
-      );
-    }
-    run.doing = "linking skills into agent folders";
-    // One folder that can't be written must not stop the others.
-    const linkInto = (dir: string, links: DesiredLink[]): TargetReport => {
-      try {
-        return linkTargetDir(run.places, dir, links, {
-          copy: run.options.copy,
-          dryRun: run.dryRun,
-        });
-      } catch (error) {
-        return {
-          dir,
-          created: [],
-          replaced: [],
-          removed: [],
-          foreign: [],
-          warnings: [],
-          errors: [`${tildify(dir)}: ${errorText(error)}`],
-        };
-      }
-    };
-    run.targetReports = run.targets.map((target) => linkInto(target.dir, desired));
-    const publishedAt = new Date().toISOString();
-    // Links the program made in folders it no longer links into are removed. A folder that is a
-    // link, or another path to a current target, is left alone.
-    const real = (dir: string) => {
-      let path = dir;
-      try {
-        if (existsSync(dir)) path = realpathSync.native(dir);
-      } catch {
-        // Windows opens the folder to resolve it, which an ACL that denies writing refuses; the
-        // folder is still reported by the link step.
-      }
-      return process.platform === "win32" ? path.toLowerCase() : path;
-    };
-    const current = new Set(run.targets.map((target) => real(target.dir)));
-    const directoryIdentity = (dir: string) => {
-      try {
-        const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
-        if (stat?.isDirectory() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
-      } catch {
-        return undefined;
-      }
-    };
-    const currentIdentities = new Set(run.targets.map(({ dir }) => directoryIdentity(dir)));
-    currentIdentities.delete(undefined);
-    // Two spellings of one folder (a link in a parent folder) are one former folder, pruned once
-    // with every replacement either spelling has.
-    const formerDirs = new Map<string, string>();
-    for (const dir of run.host.formerTargets(run.targets)) {
-      const key = real(dir);
-      if (
-        lstat(dir)?.isDirectory() &&
-        !current.has(key) &&
-        !currentIdentities.has(directoryIdentity(dir)) &&
-        !formerDirs.has(key) &&
-        existsSync(join(dir, recordFile(run.places)))
-      )
-        formerDirs.set(key, dir);
-    }
-    const former = new Set(formerDirs.keys());
-    const replacements = new Map<string, Set<string>>();
-    for (const [dir, next] of run.host.replacementTargets?.(run.targets) ?? []) {
-      const known = replacements.get(real(dir));
-      if (known) for (const target of next) known.add(target);
-      else replacements.set(real(dir), new Set(next));
-    }
-    const reportsByDir = new Map(run.targetReports.map((report) => [real(report.dir), report]));
-    const agentsByDir = new Map<string, Set<string>>();
-    for (const { dir, agents } of run.targets) {
-      const key = real(dir);
-      const readers = agentsByDir.get(key) ?? new Set<string>();
-      for (const agent of agents) readers.add(agent);
-      agentsByDir.set(key, readers);
-    }
-    const usable = async (dir: string, wanted: DesiredLink) => {
-      try {
-        const key = real(dir);
-        const report = reportsByDir.get(key);
-        const readers = agentsByDir.get(key);
-        if (
-          !report ||
-          !readers ||
-          report.skipped ||
-          report.errors.length ||
-          report.foreign.includes(wanted.name)
-        )
-          return false;
-        const planned =
-          run.dryRun &&
-          (report.created.includes(wanted.name) || report.replaced.includes(wanted.name));
-        const file = join(planned ? wanted.target : resolve(dir, wanted.name), "SKILL.md");
-        const plannedCopy = planned && run.options.copy;
-        if (plannedCopy) {
-          if (!resolvedHashes(run.places, wanted.target, wanted.root)["SKILL.md"]) return false;
-        } else {
-          if (!independentSkill(file, former)) return false;
-          if (
-            [...readers].some((agent) => Object.hasOwn(SKIP_LINKED_SKILL_MD, agent)) &&
-            lstat(file)?.isSymbolicLink()
-          )
-            return false;
-        }
-        if (!readers.has("gemini-cli")) return true;
-        const found = await resolveSource(dirname(file));
-        try {
-          return found.skills.some((skill) => skill.path === ".");
-        } finally {
-          await found.dispose();
-        }
-      } catch {
-        return false;
-      }
-    };
-    for (const [key, dir] of formerDirs) {
-      const next = replacements.get(key);
-      // A skill stays in its former folder while a folder that replaces it has no usable copy.
-      const keep = async (name: string) => {
-        const wanted = run.byKey.get(nameKey(name));
-        if (!next || !wanted) return false;
-        for (const target of next) if (!(await usable(target, wanted))) return true;
-        return false;
-      };
-      run.targetReports.push(await pruneFormerTarget(run.places, dir, keep, run.dryRun));
-    }
-
+    const pendingCopyEdits = adoptEdits(run);
+    await syncSources(run);
+    carryMissingSources(run);
+    chooseWinners(run);
+    const publishedAt = await linkSkills(run, pendingCopyEdits);
     run.doing = "linking files into agent folders";
     const fileLinks = linkFiles(run.places, run.host.kinds, run.results, run.agents, run.state, {
       copy: run.options.copy,
@@ -1231,26 +1501,7 @@ async function runSync(
       run.state,
       { dryRun: run.dryRun },
     );
-    const linkedItem = (source: string, item: string) =>
-      fileLinks.links.some((link) => link.source === source && link.item === item);
-
-    // Skills linked in place keep their SKILL.md as it is, and a link there is skipped by these.
-    const strict = Object.entries(SKIP_LINKED_SKILL_MD)
-      .filter(([id]) => run.targets.some((target) => target.agents.includes(id)))
-      .map(([, name]) => name);
-    if (strict.length > 0 && !run.options.copy)
-      for (const result of run.results) {
-        if (result.kind !== "local" && result.kind !== "clone") continue;
-        for (const skill of result.skills)
-          if (
-            run.winners.get(skill.name)?.source === result.id &&
-            lstat(join(skill.dir, "SKILL.md"))?.isSymbolicLink()
-          )
-            run.warnings.push(
-              `${result.id}: ${strict.join(" and ")} won't load ${skill.name}: its SKILL.md is a symlink (${tildify(join(skill.dir, "SKILL.md"))}); make it a regular file, or sync with --copy`,
-            );
-      }
-
+    warnLinkedSkillMd(run);
     // Upstream changes to forks, said once; and a fork shadowing its source is what forking meant.
     const forks =
       run.dryRun || run.offline
@@ -1264,129 +1515,8 @@ async function runSync(
             run.options.only === undefined,
           );
     run.signal.throwIfAborted();
-    const forked = new Set(Object.keys(run.loaded.root.forks).map(nameKey));
-    const sourceWon = (result: SourceResult, skill: string) =>
-      run.winners.get(skill)?.source === result.id;
-    if (run.dryRun)
-      for (const { previewLimitation } of run.results)
-        if (previewLimitation) run.previewLimitations.push(previewLimitation);
-    if (run.dryRun && run.options.copy) {
-      for (const result of run.results) {
-        if (!isVendoredKind(result.kind)) continue;
-        for (const skill of result.updated) {
-          const copyMayBeRefreshed = run.targetReports.some(
-            (target) =>
-              !target.former &&
-              !target.skipped &&
-              !target.created.includes(skill) &&
-              !target.replaced.includes(skill) &&
-              !target.foreign.includes(skill),
-          );
-          if (copyMayBeRefreshed && sourceWon(result, skill))
-            run.previewLimitations.push(
-              `the incoming update to ${skill} (${result.id}) may refresh skill copies not listed under replacements`,
-            );
-        }
-      }
-    }
-    const report: Report = {
-      version: 1,
-      host: hostname(),
-      program: { name: run.places.program, version: run.host.version },
-      manifest: run.manifest,
-      startedAt: run.startedAt,
-      finishedAt: run.startedAt,
-      dryRun: run.dryRun,
-      offline: run.offline,
-      ok: true,
-      ...(run.dryRun ? { previewLimitations: run.previewLimitations } : {}),
-      sources: run.results.map(
-        ({ skills: _skills, files: _files, previewLimitation: _previewLimitation, ...rest }) =>
-          rest,
-      ),
-      skills: {
-        total: run.winners.size,
-        names: [...run.winners.keys()].sort(),
-        added: [...new Set(run.targetReports.flatMap((target) => target.created))].sort(),
-        removed: [...new Set(run.targetReports.flatMap((target) => target.removed))].sort(),
-        updated: [
-          ...new Set(
-            run.results.flatMap((result) =>
-              result.updated.filter((skill) => sourceWon(result, skill)),
-            ),
-          ),
-        ].sort(),
-      },
-      files: {
-        total: fileLinks.links.length,
-        links: fileLinks.links,
-        added: fileLinks.created,
-        updated: [
-          ...new Set(
-            run.results.flatMap((result) =>
-              result.files
-                .filter((entry) => entry.updated)
-                .map((entry) => itemId(entry.kind, entry.path))
-                .filter((item) => linkedItem(result.id, item)),
-            ),
-          ),
-        ].sort(),
-        removed: fileLinks.removed,
-        replaced: fileLinks.replaced,
-        adopted: fileLinks.adopted,
-        foreign: fileLinks.foreign,
-      },
-      entries: {
-        total: entries.total,
-        added: entries.added,
-        updated: entries.updated,
-        removed: entries.removed,
-        adopted: entries.adopted,
-        held: entries.held,
-        foreign: entries.foreign,
-        review: entries.review,
-        skipped: entries.skipped,
-      },
-      shadowed: [
-        ...run.shadowed.filter((entry) => !forked.has(nameKey(entry.skill))),
-        ...fileLinks.shadowed,
-        ...entries.shadowed,
-      ],
-      renamed: [...run.winners.keys()].flatMap((name) => {
-        const old = renamedFrom(run.state, run.winners, name);
-        return old === undefined ? [] : [{ from: old.from, to: name }];
-      }),
-      edited: run.results.flatMap((result) =>
-        result.edited.map((entry) => ({ source: result.id, ...entry })),
-      ),
-      held: run.results.flatMap((result) =>
-        result.held ? [{ source: result.id, ...result.held }] : [],
-      ),
-      pending: [
-        ...run.results.flatMap((result) =>
-          result.pending.map((entry) => ({ source: result.id, ...entry })),
-        ),
-        ...forks.updates.map((update) => ({ ...update, reason: "fork" as const })),
-      ],
-      targets: run.targetReports,
-      hooks: [],
-      warnings: [
-        ...run.warnings,
-        ...forks.warnings,
-        ...run.loaded.warnings,
-        ...run.results.flatMap((result) => result.warnings),
-        ...fileLinks.warnings,
-        ...entries.warnings,
-        ...(await unmatchedHooks(run.places, run.loaded, run.results)),
-      ],
-      errors: [
-        ...run.adoptionErrors,
-        ...run.results.flatMap((result) => (result.error ? [`${result.id}: ${result.error}`] : [])),
-        ...run.targetReports.flatMap((target) => target.errors),
-        ...fileLinks.errors,
-        ...entries.errors,
-      ],
-    };
+    notePreviewLimits(run);
+    const report = await buildReport(run, fileLinks, entries, forks);
     run.signal.throwIfAborted();
     if (run.host.legacyVersionKey && !Object.hasOwn(report, run.host.legacyVersionKey)) {
       Object.defineProperty(report, run.host.legacyVersionKey, {
@@ -1395,60 +1525,11 @@ async function runSync(
       });
     }
     if (run.options.only) carryOver(run.places, report, run.options.only);
-    // A merge's conflict markers are in the copy agents use, as git leaves them in a working tree;
-    // until they are resolved and `merge` runs again, the skill is reported as held.
-    for (const [name, conflict] of Object.entries(run.state.conflicts ?? {})) {
-      const files = unresolvedFiles(conflict);
-      if (files.length > 0)
-        report.held.push({
-          source: run.state.skills[name]?.source ?? itemSource(run.state, run.loaded, name) ?? name,
-          reason: `${name} has unresolved merge conflicts; resolve them, then run \`${run.places.program} merge ${name}\``,
-          files,
-        });
-    }
-    if (!run.dryRun) {
-      recordSkills(run.state, run.winners, run.startedAt, publishedAt);
-      run.stateFile.save();
-      run.doing = "running hooks";
-      report.hooks = await runHooks(
-        run.places,
-        run.host,
-        run.loaded,
-        [...new Set([...(run.state.hooksDue ?? []), ...run.results.flatMap(changesOf)])],
-        report,
-      );
-      run.signal.throwIfAborted();
-      delete run.state.hooksDue;
-      for (const hook of report.hooks)
-        if (hook.code !== 0) report.errors.push(`hook ${hook.name} exited with ${hook.code}`);
-      run.stateFile.save();
-    }
+    holdConflicts(run, report);
+    if (!run.dryRun) await recordAndRunHooks(run, report, publishedAt);
     report.ok = report.errors.length === 0;
     report.finishedAt = new Date().toISOString();
-    if (!run.dryRun) {
-      await run.host.beforeReport?.(run.loaded, run.signal);
-      run.signal.throwIfAborted();
-      writeJson(placePaths(run.places).lastRun(), report);
-      if (run.loaded.root.report) {
-        run.doing = "running report.run";
-        const reportRun = await exec(run.loaded.root.report.run, [], {
-          shell: true,
-          input: JSON.stringify(report),
-          timeoutMs: 120_000,
-        });
-        if (reportRun.code !== 0)
-          report.warnings.push(
-            `report.run exited with ${reportRun.code}: ${(reportRun.stderr || reportRun.stdout).trim()}`,
-          );
-      }
-      if (run.loaded.root.hub) {
-        run.doing = "posting the report";
-        const failed = await postToHub(run.loaded.root.hub, report, run.signal);
-        run.signal.throwIfAborted();
-        if (failed) report.warnings.push(failed);
-      }
-      if (report.warnings.length) writeJson(placePaths(run.places).lastRun(), report);
-    }
+    if (!run.dryRun) await publishReport(run, report);
     return report;
   } catch (error) {
     signal.throwIfAborted();
