@@ -1,3 +1,5 @@
+import { cp, mkdir, rm } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { detectHost } from 'vite-hub'
 
 // Local builds and CI run on Node with SQLite. A Cloudflare build (Workers Builds sets WORKERS_CI, `vitehub deploy
@@ -5,13 +7,38 @@ import { detectHost } from 'vite-hub'
 // Worker.
 const host = detectHost() ?? 'node'
 
+const root = new URL('./', import.meta.url)
+const repo = new URL('../', root)
+const generated = new URL('.generated/public/', root)
+
+// The brand files, from where the README shows them, so the site and the README can't drift apart.
+const brand = ['logo.svg', 'favicon.svg']
+
 export default defineNuxtConfig({
-  modules: ['vite-hub/nuxt', 'vite-hub/docs/nuxt', 'vite-doctor/nuxt'],
+  modules: [
+    'vite-hub/nuxt',
+    'vite-hub/docs/nuxt',
+    'vite-doctor/nuxt',
+    async (_, nuxt) => {
+      await rm(generated, { recursive: true, force: true })
+      await mkdir(generated, { recursive: true })
+      for (const file of brand)
+        await cp(new URL(`.github/assets/${file}`, repo), new URL(file, generated))
+      nuxt.options.nitro.publicAssets ??= []
+      nuxt.options.nitro.publicAssets.push({ dir: fileURLToPath(generated), maxAge: 60 * 60 * 24 })
+    },
+  ],
+  app: {
+    head: {
+      link: [{ rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' }],
+    },
+  },
   docs: {
     site: {
       name: 'skillrc',
       url: 'https://skillrc.loadsheet.dev',
       description: 'Write coding agents\' config files and sync skills, hooks and MCP servers into every agent from git, npm and local folders.',
+      logo: { light: '/logo.svg' },
     },
     // The header links beside the logo. ViteHub Docs names the first one "Docs" and the rest by their labels.
     start: {
