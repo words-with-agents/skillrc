@@ -19,11 +19,7 @@ const config: UserConfig = defineConfig({
     options: { typeAware: true, typeCheck: false },
     overrides: [
       {
-        files: [
-          "src/sync/sources.ts",
-          "src/sync/sources/**",
-          "src/sync/{files,plan,report,skill-record,skills,skills-fetch,state,teamurl,index}.ts",
-        ],
+        files: ["src/**"],
         rules: {
           "typescript/no-explicit-any": "error",
           "typescript/no-unnecessary-type-assertion": "error",

@@ -6,6 +6,7 @@ import { installSkills, type SkillSource } from "skills";
 import { withSkillsFetch } from "../skills-fetch.ts";
 import type { Places } from "fleethosts/places";
 import {
+  errorMessage,
   countCopies,
   type FetchBudget,
   globBase,
@@ -29,7 +30,6 @@ import {
   type SourceResult,
   type SourceContext,
   result,
-  message,
   neverFetched,
   type Found,
   plainNames,
@@ -198,7 +198,7 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
           size += entry.size;
         }
       } catch (error) {
-        return skip(name, message(error));
+        return skip(name, errorMessage(error));
       }
       if (files > SKILL_LIMITS.files)
         return skip(name, `it holds more than ${SKILL_LIMITS.files} files`);
@@ -549,7 +549,7 @@ async function fetchVendored(
       ...[...mismatched].map(([name, digest]) => mismatchText(name, digest)),
       ...[...skipped].map(([name, why]) => `skipped the skill "${name}": ${why}`),
     ];
-    out.error = refusals.length > 0 ? refusals.join("; ") : message(error);
+    out.error = refusals.length > 0 ? refusals.join("; ") : errorMessage(error);
     out.skills = keptSkills(state, ctx.storeDir);
     vendoredFiles(source, state, ctx, out);
     if (out.skills.length > 0 || out.files.length > 0)
@@ -625,7 +625,7 @@ async function fetchVendored(
   } catch (error) {
     ctx.signal?.throwIfAborted();
     out.status = "error";
-    out.error = message(error);
+    out.error = errorMessage(error);
     out.skills = keptSkills(state, ctx.storeDir);
     out.files = [];
     vendoredFiles(source, state, ctx, out);

@@ -4,6 +4,7 @@ import { isDiagnostic, resolveSource, type SkillSource } from "skills";
 import { git } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
+  errorMessage,
   type CachedClone,
   globBase,
   globFilter,
@@ -104,8 +105,6 @@ export const result = (source: Source, status: SourceStatus): SourceResult => ({
   files: [],
   warnings: [],
 });
-
-export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** The result of a source whose sync threw. */
 export const failedResult = (source: Source, error: string): SourceResult => ({
@@ -477,7 +476,7 @@ export async function discoverInPlace(
       // A source of files alone has no skills to find.
       else if (!(source.files && isDiagnostic(error, "SKILLS_NO_VALID_SKILLS")))
         warnings.push(
-          `${source.id}: ${message(error)}${source.kind === "clone" && /leaves the source|links out of the source/.test(message(error)) ? `; add "followLinks": true to this source to use it` : ""}`,
+          `${source.id}: ${errorMessage(error)}${source.kind === "clone" && /leaves the source|links out of the source/.test(errorMessage(error)) ? `; add "followLinks": true to this source to use it` : ""}`,
         );
       return [];
     }
