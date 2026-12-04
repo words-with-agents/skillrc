@@ -103,7 +103,7 @@ function forkRepositoryLabel(from: string): string {
 }
 
 /** A fork that changed upstream, as a sync reports it. */
-export interface ForkUpdate {
+interface ForkUpdate {
   /** Where the fork came from: its source's id, or a credential-free repository label. */
   source: string;
   skill: string;

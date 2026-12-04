@@ -40,7 +40,6 @@ export {
   personalSource,
   unresolvedFiles,
 };
-export type { ForkUpdate } from "./edits/forks.ts";
 
 /**
  * Where `fork` and `adopt` put the skill `name`: in the personal source's skills folder, which must
