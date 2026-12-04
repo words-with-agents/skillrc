@@ -11,14 +11,17 @@ export type FileKind = (typeof FILE_KINDS)[number];
  * entries are merged into each agent's own config (entrysync.ts). Only the root plan's
  * sources may set them, since an MCP server or a hook runs a command.
  */
-export const DEFINITION_KINDS = ["mcp", "agentHooks"] as const;
-export type DefinitionKind = (typeof DEFINITION_KINDS)[number];
+const DEFINITION_KINDS = ["mcp", "agentHooks"] as const;
 
 /** Every kind of item a source keeps besides skills. */
 export const ITEM_KINDS = [...FILE_KINDS, ...DEFINITION_KINDS] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
-export const isFileKind = (kind: string): kind is FileKind => FILE_KINDS.includes(kind as FileKind);
+export const isFileKind = (kind: string): kind is FileKind =>
+  FILE_KINDS.some((each) => each === kind);
+
+export const isItemKind = (kind: string): kind is ItemKind =>
+  ITEM_KINDS.some((each) => each === kind);
 
 /** Where an agent keeps its MCP servers: a file and the key that holds them. */
 export interface McpCell {

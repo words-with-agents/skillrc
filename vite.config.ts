@@ -18,6 +18,19 @@ const config: UserConfig = defineConfig({
   lint: {
     ignorePatterns: ["**/dist/**", "docs/**"],
     options: { typeAware: true, typeCheck: false },
+    overrides: [
+      {
+        files: [
+          "src/sync/sources.ts",
+          "src/sync/sources/**",
+          "src/sync/{files,plan,report,skill-record,skills,skills-fetch,state,teamurl,index}.ts",
+        ],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-type-assertion": "error",
+        },
+      },
+    ],
   },
 });
 

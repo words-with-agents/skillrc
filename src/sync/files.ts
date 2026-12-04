@@ -1,6 +1,6 @@
 // Files a source gives agents besides skills: an instruction file, subagents and commands. Each
 // file is an item, `<kind>/<path in the source>`. A vendored source keeps each item in its store
-// as a folder of one file (sources.ts), so edits, review, diff and merge work as for skills, and
+// as a folder of one file (sources/items.ts), so edits, review, diff and merge work as for skills, and
 // sync links each item to the path where every agent it goes to reads that kind (kinds.ts). The
 // `mcp` and `agentHooks` definition files are items too, kept the same way, but never linked:
 // entrysync.ts merges what they define into each agent's config.
@@ -38,7 +38,7 @@ import {
   type AgentKinds,
   type FileKind,
   isFileKind,
-  ITEM_KINDS,
+  isItemKind,
   type ItemKind,
   type Source,
 } from "./plan.ts";
@@ -81,10 +81,8 @@ export const itemPath = (name: string) =>
 export function parseItemId(id: string): { kind: ItemKind; path: string } | undefined {
   const at = id.indexOf("/");
   if (at < 0) return undefined;
-  const kind = id.slice(0, at) as ItemKind;
-  return ITEM_KINDS.includes(kind) && at < id.length - 1
-    ? { kind, path: id.slice(at + 1) }
-    : undefined;
+  const kind = id.slice(0, at);
+  return isItemKind(kind) && at < id.length - 1 ? { kind, path: id.slice(at + 1) } : undefined;
 }
 
 /** Folders never looked in for files. */
@@ -95,10 +93,11 @@ const MAX_FILES = 20_000;
 /** The files under a folder of a source, by `/`-separated path from the source's root. */
 export type FileLister = (base: string) => string[];
 
-export function sourcePathStat(path: string) {
+function sourcePathStat(path: string) {
   try {
     return lstat(path);
   } catch (error) {
+    // A file where the glob's base expects a folder has nothing under it.
     if (!isErrno(error, "ENOTDIR")) throw error;
     return undefined;
   }
@@ -116,13 +115,15 @@ export function treeLister(
   const realRoot = realpathSync(root);
   const listed = new Map<string, string[]>();
   return (base) => {
-    if (listed.has(base)) return listed.get(base)!;
+    const cached = listed.get(base);
+    if (cached) return cached;
     const files: string[] = [];
     const walk = (dir: string, prefix: string) => {
       let entries;
       try {
         entries = readdirSync(dir, { withFileTypes: true });
       } catch {
+        // A folder that cannot be read lists no files.
         return;
       }
       for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -201,14 +202,15 @@ export function findFileItems(
         warnings.push(`${source.id}: left out the ${kind} file ${path}: its name ${problem}`);
       return problem === undefined;
     });
-    if (found.length === 0) {
+    const [first, ...others] = found;
+    if (first === undefined) {
       warnings.push(
         `${source.id}: ${kind} "${glob}"${agent === "*" ? "" : ` for ${agent}`} matches no file`,
       );
       continue;
     }
     if (kind === "instructions" || !isFileKind(kind)) {
-      if (found.length > 1) {
+      if (others.length > 0) {
         const whom = agent === "*" ? "" : ` for ${agent}`;
         warnings.push(
           kind === "instructions"
@@ -217,7 +219,7 @@ export function findFileItems(
         );
         continue;
       }
-      items.set(found[0]!, [...(items.get(found[0]!) ?? []), { agent }]);
+      items.set(first, [...(items.get(first) ?? []), { agent }]);
       continue;
     }
     for (const path of found) {
@@ -234,7 +236,7 @@ export function targetPath(
   kind: FileKind,
   target: FileTarget,
 ): string | undefined {
-  const cell = Object.hasOwn(kinds, target.agent) ? kinds[target.agent]! : undefined;
+  const cell = Object.hasOwn(kinds, target.agent) ? kinds[target.agent] : undefined;
   const at = cell?.[kind]?.();
   if (!at) return undefined;
   return target.rel === undefined ? at : join(at, ...target.rel.split("/"));
@@ -274,6 +276,184 @@ const pathKey = (path: string) =>
 
 const hashOf = (path: string) => sha256(readFileSync(path));
 
+/** What one `linkFiles` call carries between its steps. */
+interface LinkRun {
+  places: Places;
+  copy: boolean;
+  dryRun: boolean;
+  report: FileLinksReport;
+  /** The links recorded before this run. */
+  records: Record<string, FileLink>;
+  /** The link each path should hold, by `pathKey`. */
+  desired: Map<string, Desired>;
+  /** The links recorded now, by path; becomes `state.links`. */
+  next: Record<string, FileLink>;
+  refusedLinks: boolean;
+}
+
+function want(run: LinkRun, entry: Desired) {
+  const key = pathKey(entry.path);
+  const winner = run.desired.get(key);
+  if (!winner) {
+    run.desired.set(key, entry);
+    return;
+  }
+  if (winner.source !== entry.source)
+    run.report.shadowed.push({ skill: entry.item, winner: winner.source, loser: entry.source });
+  else if (winner.item !== entry.item)
+    run.report.warnings.push(
+      `${entry.source}: ${entry.item} and ${winner.item} both go to ${tildify(entry.path)}; ${winner.item} is linked`,
+    );
+}
+
+function lastLinks(run: LinkRun, source: string) {
+  for (const [path, record] of Object.entries(run.records))
+    if (record.source === source && existsSync(record.target))
+      want(run, {
+        path,
+        source,
+        kind: record.kind,
+        item: record.item,
+        agent: record.agent,
+        file: record.target,
+      });
+}
+
+function record(run: LinkRun, entry: Desired, link: FileLink["link"], hash?: string) {
+  run.next[entry.path] = {
+    source: entry.source,
+    kind: entry.kind,
+    item: entry.item,
+    agent: entry.agent,
+    target: entry.file,
+    link,
+    ...(hash === undefined ? {} : { hash }),
+  };
+  run.report.links.push({
+    path: entry.path,
+    item: entry.item,
+    source: entry.source,
+    agent: entry.agent,
+  });
+}
+
+/** Makes the link, or the copy, at `entry.path`; returns its record's kind and hash. */
+function make(run: LinkRun, entry: Desired): { link: FileLink["link"]; hash?: string } {
+  if (run.dryRun) return { link: run.copy ? "copy" : "symlink" };
+  mkdirSync(dirname(entry.path), { recursive: true });
+  if (!run.copy)
+    try {
+      symlinkSync(entry.file, entry.path, "file");
+      return { link: "symlink" };
+    } catch (error) {
+      // Windows makes file links only in Developer Mode or for an administrator.
+      if (process.platform !== "win32" || !isErrno(error, "EPERM")) throw error;
+      run.refusedLinks = true;
+    }
+  copyFileSync(entry.file, entry.path);
+  return { link: "copy", hash: hashOf(entry.path) };
+}
+
+function unlink(run: LinkRun, path: string) {
+  if (!run.dryRun) unlinkSync(path);
+}
+
+/** Links one wanted path, or says why it is left as it is. */
+function linkEntry(run: LinkRun, entry: Desired) {
+  const { places, report, records, copy, dryRun } = run;
+  const { path } = entry;
+  const shown = tildify(path);
+  try {
+    const recorded = Object.hasOwn(records, path) ? records[path] : undefined;
+    const stat = lstat(path);
+    if (!stat) {
+      const made = make(run, entry);
+      record(run, entry, made.link, made.hash);
+      report.created.push(path);
+      return;
+    }
+    if (stat.isSymbolicLink()) {
+      const to = linkTarget(path);
+      if (samePath(to, entry.file) && !copy) {
+        // Linked where the program would link: kept, and adopted when it did not make it.
+        if (!recorded) report.adopted.push(path);
+        record(run, entry, "symlink");
+        return;
+      }
+      if (recorded?.link === "symlink" && samePath(to, recorded.target)) {
+        unlink(run, path);
+        const made = make(run, entry);
+        record(run, entry, made.link, made.hash);
+        report.replaced.push(path);
+        return;
+      }
+    } else if (stat.isFile() && recorded?.link === "copy" && recorded.hash) {
+      const now = hashOf(path);
+      if (now === recorded.hash) {
+        if (
+          copy &&
+          samePath(recorded.target, entry.file) &&
+          !(dryRun && entry.updated) &&
+          now === hashOf(entry.file)
+        ) {
+          record(run, entry, "copy", now);
+          return;
+        }
+        unlink(run, path);
+        const made = make(run, entry);
+        record(run, entry, made.link, made.hash);
+        report.replaced.push(path);
+        return;
+      }
+      // An edit sync could not take into the item (see `adoptFileCopyEdits`) stays.
+      report.warnings.push(
+        `${shown} is a copy of ${entry.item} with edits ${places.program} could not take, since ${entry.source} changed it too; it stays as it is`,
+      );
+      run.next[path] = recorded;
+      report.links.push({ path, item: entry.item, source: entry.source, agent: entry.agent });
+      return;
+    }
+    report.foreign.push(path);
+    report.warnings.push(
+      `${shown} was not made by ${places.program}, so ${entry.item} from ${entry.source} is not linked there; move it away to link it`,
+    );
+  } catch (error) {
+    report.errors.push(`${shown}: ${errorText(error)}`);
+  }
+}
+
+/** Removes the links the program made that no item wants now. */
+function removeStale(run: LinkRun) {
+  const { places, report, records, desired, next } = run;
+  for (const [path, recorded] of Object.entries(records)) {
+    if (desired.has(pathKey(path)) && (next[path] || report.foreign.includes(path))) continue;
+    if (
+      desired.has(pathKey(path)) &&
+      !report.errors.some((error) => error.startsWith(tildify(path)))
+    )
+      continue;
+    const stat = lstat(path);
+    try {
+      if (!stat) continue;
+      const ours =
+        recorded.link === "symlink"
+          ? stat.isSymbolicLink() && samePath(linkTarget(path), recorded.target)
+          : stat.isFile() && recorded.hash !== undefined && hashOf(path) === recorded.hash;
+      if (!ours) {
+        report.warnings.push(
+          `${tildify(path)} changed since ${places.program} linked ${recorded.item} there, so it stays as it is`,
+        );
+        continue;
+      }
+      unlink(run, path);
+      report.removed.push(path);
+    } catch (error) {
+      report.errors.push(`${tildify(path)}: ${errorText(error)}`);
+      next[path] = recorded;
+    }
+  }
+}
+
 /**
  * Links each item of `results` for the manifest's `agents`, where each agent reads its kind. The
  * first source with an item at a path wins. A path the program did not link is foreign and stays
@@ -304,38 +484,20 @@ export function linkFiles(
     warnings: [],
     errors: [],
   };
-  const records = state.links ?? dict<FileLink>();
-  const desired = new Map<string, Desired>();
-  const want = (entry: Desired) => {
-    const key = pathKey(entry.path);
-    const winner = desired.get(key);
-    if (!winner) {
-      desired.set(key, entry);
-      return;
-    }
-    if (winner.source !== entry.source)
-      report.shadowed.push({ skill: entry.item, winner: winner.source, loser: entry.source });
-    else if (winner.item !== entry.item)
-      report.warnings.push(
-        `${entry.source}: ${entry.item} and ${winner.item} both go to ${tildify(entry.path)}; ${winner.item} is linked`,
-      );
-  };
-  const lastLinks = (source: string) => {
-    for (const [path, record] of Object.entries(records))
-      if (record.source === source && existsSync(record.target))
-        want({
-          path,
-          source,
-          kind: record.kind,
-          item: record.item,
-          agent: record.agent,
-          file: record.target,
-        });
+  const run: LinkRun = {
+    places,
+    copy,
+    dryRun,
+    report,
+    records: state.links ?? dict<FileLink>(),
+    desired: new Map(),
+    next: dict<FileLink>(),
+    refusedLinks: false,
   };
   const chosen = new Set(agents);
   for (const result of results) {
     if (result.error || keep.has(result.id)) {
-      lastLinks(result.id);
+      lastLinks(run, result.id);
       continue;
     }
     for (const entry of result.files) {
@@ -345,7 +507,7 @@ export function linkFiles(
         if (!chosen.has(target.agent)) continue;
         const path = targetPath(kinds, entry.kind, target);
         if (path)
-          want({
+          want(run, {
             path,
             source: result.id,
             kind: entry.kind,
@@ -357,137 +519,12 @@ export function linkFiles(
       }
     }
   }
-  for (const source of keep) if (!results.some((result) => result.id === source)) lastLinks(source);
+  for (const source of keep)
+    if (!results.some((result) => result.id === source)) lastLinks(run, source);
 
-  const next = dict<FileLink>();
-  const record = (entry: Desired, link: FileLink["link"], hash?: string) => {
-    next[entry.path] = {
-      source: entry.source,
-      kind: entry.kind,
-      item: entry.item,
-      agent: entry.agent,
-      target: entry.file,
-      link,
-      ...(hash === undefined ? {} : { hash }),
-    };
-    report.links.push({
-      path: entry.path,
-      item: entry.item,
-      source: entry.source,
-      agent: entry.agent,
-    });
-  };
-  let refusedLinks = false;
-  /** Makes the link, or the copy, at `entry.path`; returns its record's kind and hash. */
-  const make = (entry: Desired): { link: FileLink["link"]; hash?: string } => {
-    if (dryRun) return { link: copy ? "copy" : "symlink" };
-    mkdirSync(dirname(entry.path), { recursive: true });
-    if (!copy)
-      try {
-        symlinkSync(entry.file, entry.path, "file");
-        return { link: "symlink" };
-      } catch (error) {
-        // Windows makes file links only in Developer Mode or for an administrator.
-        if (process.platform !== "win32" || !isErrno(error, "EPERM")) throw error;
-        refusedLinks = true;
-      }
-    copyFileSync(entry.file, entry.path);
-    return { link: "copy", hash: hashOf(entry.path) };
-  };
-  const unlink = (path: string) => {
-    if (!dryRun) unlinkSync(path);
-  };
-
-  for (const entry of desired.values()) {
-    const { path } = entry;
-    const shown = tildify(path);
-    try {
-      const recorded = Object.hasOwn(records, path) ? records[path] : undefined;
-      const stat = lstat(path);
-      if (!stat) {
-        const made = make(entry);
-        record(entry, made.link, made.hash);
-        report.created.push(path);
-        continue;
-      }
-      if (stat.isSymbolicLink()) {
-        const to = linkTarget(path);
-        if (samePath(to, entry.file) && !copy) {
-          // Linked where the program would link: kept, and adopted when it did not make it.
-          if (!recorded) report.adopted.push(path);
-          record(entry, "symlink");
-          continue;
-        }
-        if (recorded?.link === "symlink" && samePath(to, recorded.target)) {
-          unlink(path);
-          const made = make(entry);
-          record(entry, made.link, made.hash);
-          report.replaced.push(path);
-          continue;
-        }
-      } else if (stat.isFile() && recorded?.link === "copy" && recorded.hash) {
-        const now = hashOf(path);
-        if (now === recorded.hash) {
-          if (
-            copy &&
-            samePath(recorded.target, entry.file) &&
-            !(dryRun && entry.updated) &&
-            now === hashOf(entry.file)
-          ) {
-            record(entry, "copy", now);
-            continue;
-          }
-          unlink(path);
-          const made = make(entry);
-          record(entry, made.link, made.hash);
-          report.replaced.push(path);
-          continue;
-        }
-        // An edit sync could not take into the item (see `adoptFileCopyEdits`) stays.
-        report.warnings.push(
-          `${shown} is a copy of ${entry.item} with edits ${places.program} could not take, since ${entry.source} changed it too; it stays as it is`,
-        );
-        next[path] = recorded;
-        report.links.push({ path, item: entry.item, source: entry.source, agent: entry.agent });
-        continue;
-      }
-      report.foreign.push(path);
-      report.warnings.push(
-        `${shown} was not made by ${places.program}, so ${entry.item} from ${entry.source} is not linked there; move it away to link it`,
-      );
-    } catch (error) {
-      report.errors.push(`${shown}: ${errorText(error)}`);
-    }
-  }
-
-  for (const [path, recorded] of Object.entries(records)) {
-    if (desired.has(pathKey(path)) && (next[path] || report.foreign.includes(path))) continue;
-    if (
-      desired.has(pathKey(path)) &&
-      !report.errors.some((error) => error.startsWith(tildify(path)))
-    )
-      continue;
-    const stat = lstat(path);
-    try {
-      if (!stat) continue;
-      const ours =
-        recorded.link === "symlink"
-          ? stat.isSymbolicLink() && samePath(linkTarget(path), recorded.target)
-          : stat.isFile() && recorded.hash !== undefined && hashOf(path) === recorded.hash;
-      if (!ours) {
-        report.warnings.push(
-          `${tildify(path)} changed since ${places.program} linked ${recorded.item} there, so it stays as it is`,
-        );
-        continue;
-      }
-      unlink(path);
-      report.removed.push(path);
-    } catch (error) {
-      report.errors.push(`${tildify(path)}: ${errorText(error)}`);
-      next[path] = recorded;
-    }
-  }
-  if (refusedLinks)
+  for (const entry of run.desired.values()) linkEntry(run, entry);
+  removeStale(run);
+  if (run.refusedLinks)
     report.warnings.push(
       `Windows refused to link files (turn on Developer Mode to allow it), so ${places.program} copied them`,
     );
@@ -501,7 +538,7 @@ export function linkFiles(
   ])
     list.sort();
   if (!dryRun) {
-    if (Object.keys(next).length > 0) state.links = next;
+    if (Object.keys(run.next).length > 0) state.links = run.next;
     else delete state.links;
   }
   return report;
