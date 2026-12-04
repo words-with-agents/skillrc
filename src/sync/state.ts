@@ -505,16 +505,19 @@ export const saveState = (places: Places, state: State) =>
 /**
  * Three-way merge of `mine` and `theirs`, two changes of `base`: a part only one side changed takes
  * that side's change, and where both changed it, `mine` wins. Objects are merged key by key down to
- * `depth` levels; deeper, a value is one whole.
+ * `depth` levels; deeper, a value is one whole. Each key's value comes from `mine` or `theirs`, so
+ * the result has their type.
  */
-function merged(base: unknown, mine: unknown, theirs: unknown, depth: number): unknown {
+function merged<T>(base: unknown, mine: T, theirs: T, depth: number): T {
   if (sameValue(mine, base)) return theirs;
   if (sameValue(theirs, base) || depth === 0 || !isRecord(mine) || !isRecord(theirs)) return mine;
-  const out = dict<unknown>();
+  // A null-prototype copy, so a key named `__proto__` stays a key.
+  const out = Object.assign(dict<unknown>(), mine);
   for (const key of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
     const before = isRecord(base) && Object.hasOwn(base, key) ? base[key] : undefined;
     const value = merged(before, mine[key], theirs[key], depth - 1);
-    if (value !== undefined) out[key] = value;
+    if (value === undefined) Reflect.deleteProperty(out, key);
+    else Reflect.set(out, key, value);
   }
   return out;
 }
@@ -542,7 +545,7 @@ export class StateFile {
   readonly places: Places;
   readonly state: State;
   /** The state as this run last read or saved it. */
-  private base: unknown;
+  private base: State;
 
   constructor(places: Places, state: State) {
     this.places = places;
@@ -552,8 +555,7 @@ export class StateFile {
 
   save() {
     // State, a source or a skill's record, the source's skills or pending, one skill's record.
-    // Each side is a State, and so is what `merged` builds from their keys.
-    const next = merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4) as State;
+    const next = merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4);
     saveState(this.places, next);
     this.base = JSON.parse(JSON.stringify(next));
     if (next === this.state) return;
