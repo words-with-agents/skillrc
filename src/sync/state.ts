@@ -571,7 +571,7 @@ export class StateFile {
  * its install records, which are still the base of the copies in its store.
  */
 export function sourceState(state: State, source: Source): SourceState {
-  const existing = state.sources[source.id];
+  const existing = Object.hasOwn(state.sources, source.id) ? state.sources[source.id] : undefined;
   if (existing && existing.kind === source.kind) return existing;
   if (existing && isVendoredKind(existing.kind) && isVendoredKind(source.kind)) {
     const moved: SourceState = {

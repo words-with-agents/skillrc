@@ -165,7 +165,7 @@ function listEdits(
   const edits: KeyEdit[] = [];
   for (const [event, { replace, remove, add }] of [...plans].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const path = ["hooks", event];
-    const length = lists[event]?.length ?? 0;
+    const length = (Object.hasOwn(lists, event) ? lists[event]?.length : undefined) ?? 0;
     // An event the program empties goes.
     if (length > 0 && remove.length === length && add.length === 0) {
       edits.push({ path });

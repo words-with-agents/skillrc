@@ -6,6 +6,7 @@ const visit = (nodes: Node[]) => {
   for (const node of nodes) {
     if (!Array.isArray(node)) continue
     if (node[0] === 'pre' && node[1].wrap === undefined) node[1].wrap = true
+    // SAFETY: a comark element's children after its tag and props are nodes.
     visit(node.slice(2) as Node[])
   }
 }

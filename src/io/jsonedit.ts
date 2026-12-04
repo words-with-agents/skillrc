@@ -170,11 +170,15 @@ function walkObject(
   from: Record<string, unknown>,
   to: Record<string, unknown>,
 ) {
-  const drop = members.flatMap((member, i) => (member.key in to ? [] : [i]));
-  for (const member of members)
-    if (member.key in to && !walk(ed, member.value, from[member.key], to[member.key])) return false;
+  const drop = members.flatMap((member, i) => (Object.hasOwn(to, member.key) ? [] : [i]));
+  for (const member of members) {
+    if (!Object.hasOwn(to, member.key)) continue;
+    const before = Object.hasOwn(from, member.key) ? from[member.key] : undefined;
+    // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- Object.hasOwn(to, member.key) guards this read two lines up
+    if (!walk(ed, member.value, before, to[member.key])) return false;
+  }
   const spans = members.map((member) => ({ start: member.keyStart, end: member.value.end }));
-  const added = Object.keys(to).filter((key) => !(key in from));
+  const added = Object.keys(to).filter((key) => !Object.hasOwn(from, key));
   // Members are appended; a new member that is not last in `to` would change the key order.
   const order = Object.keys(to);
   if (added.some((key, i) => order.indexOf(key) !== order.length - added.length + i)) return false;

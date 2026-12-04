@@ -362,13 +362,13 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
       : handler.type === undefined && format.defaultType
         ? format.defaultType
         : "";
-  const fields = format.handlers[type];
+  const fields = Object.hasOwn(format.handlers, type) ? format.handlers[type] : undefined;
   if (!fields)
     throw new Error(`${at} has a type that isn't one of ${quoted(Object.keys(format.handlers))}`);
   const unknown = Object.keys(handler).filter((key) => !fields.includes(key));
   if (unknown.length > 0)
     throw new Error(`${at} has ${quoted(unknown)}, which a "${type}" hook doesn't take here`);
-  for (const field of REQUIRED[type] ?? []) {
+  for (const field of Object.hasOwn(REQUIRED, type) ? (REQUIRED[type] ?? []) : []) {
     const value = handler[field];
     if (typeof value !== "string" || value.trim() === "")
       throw new Error(`${at} needs "${field}", a non-empty string`);
@@ -394,7 +394,8 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
     )
       throw new Error(`${at} has "${map}" that isn't an object of strings`);
   format.check?.(handler, at);
-  return handler as HookHandlerDef; // Cursor's handlers may omit `type`, which `defaultType` fills
+  // SAFETY: Cursor's handlers may omit `type`, which `defaultType` fills.
+  return handler as HookHandlerDef;
 }
 
 function checkGroup(format: Format, group: unknown, at: string): HookGroup {

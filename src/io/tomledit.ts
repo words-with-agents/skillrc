@@ -68,8 +68,10 @@ function statements(text: string): Statement[] {
     const parts: string[] = [];
     for (;;) {
       spaces();
-      if (text[i] === '"' || text[i] === "'") parts.push(parse(`k = ${quoted()}`).k as string); // a quoted TOML string parses to a string
-      else {
+      if (text[i] === '"' || text[i] === "'") {
+        // SAFETY: a quoted TOML string parses to a string.
+        parts.push(parse(`k = ${quoted()}`).k as string);
+      } else {
         const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 256))?.[0];
         if (!bare) throw new TomlScanError(`expected a key at offset ${i}`);
         parts.push(bare);
@@ -148,7 +150,8 @@ function read(text: string): Record<string, unknown> {
   const copy = (item: unknown): unknown =>
     Array.isArray(item)
       ? item.map(copy)
-      : isRecord(item) && !(item instanceof Date)
+      : // doctor-disable-next-line typescript/boundaries/no-cross-realm-builtin-instanceof -- smol-toml builds its Dates in this realm
+        isRecord(item) && !(item instanceof Date)
         ? dict(Object.entries(item).map(([k, v]) => [k, copy(v)]))
         : item;
   return dict(Object.entries(doc).map(([k, v]) => [k, copy(v)]));

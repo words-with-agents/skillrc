@@ -48,8 +48,8 @@ jobs:
       - name: Build docs
         if: github.event_name == 'pull_request'
         run: pnpm --filter skillrc-docs build
-      # Vite Doctor fails on any error or warning in the docs app. Exceptions are documented at the affected lines.
-      - run: pnpm --filter skillrc-docs check:doctor
+      # Vite Doctor, strict, fails on any error or warning. The docs app's manifest comes from nuxt prepare, which install runs.
+      - run: pnpm check:doctor
       # The tests import the built entries by self-reference, so they run after the build.
       - name: Test
         run: pnpm test

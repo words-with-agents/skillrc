@@ -367,7 +367,9 @@ export function wantedItems(
   name: string,
   event: string,
 ) {
-  return (definitions[name]?.[event] ?? []).map((item) => ({ [hookMark(places)]: name, ...item }));
+  return ((Object.hasOwn(definitions, name) ? definitions[name]?.[event] : undefined) ?? []).map(
+    (item) => ({ [hookMark(places)]: name, ...item }),
+  );
 }
 
 /** An entry settled once its file's edit went through. */

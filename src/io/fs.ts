@@ -602,6 +602,7 @@ export function recoverRenames(dir: string, names?: ReadonlySet<string>) {
 }
 
 export function isErrno(error: unknown, ...codes: string[]): boolean {
+  // doctor-disable-next-line typescript/boundaries/no-cross-realm-builtin-instanceof -- errors come from node:fs in the same realm
   return error instanceof Error && "code" in error && codes.includes(String(error.code));
 }
 
