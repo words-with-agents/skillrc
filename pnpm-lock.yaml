@@ -174,8 +174,8 @@ catalogs:
       specifier: ^0.3.25
       version: 0.3.25
     skills:
-      specifier: ^1.9.0
-      version: 1.10.0
+      specifier: 1.9.0
+      version: 1.9.0
     smol-toml:
       specifier: 1.9.1
       version: 1.9.1
@@ -207,7 +207,7 @@ importers:
         version: 3.3.1
       skills:
         specifier: 'catalog:'
-        version: 1.10.0
+        version: 1.9.0
       smol-toml:
         specifier: 'catalog:'
         version: 1.9.1
@@ -1426,8 +1426,8 @@ packages:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
     engines: {node: '>=18'}
 
-  skills@1.10.0:
-    resolution: {integrity: sha512-GCi3k1IoaJuRlra9ebby+ANYphAnkBiehRm6ql+FIGA33pM6cLGTWLyrzC+Pxt5HIT95q5o92niW8B0oKWM2fQ==}
+  skills@1.9.0:
+    resolution: {integrity: sha512-8p27fa6SnpDLrGIpqbhNIHg8+uukR2lg/0qDoKPk85pU3/zyXiU67tEjvXHLrzybBefIAWpWZ2Oc+enlvSSVqg==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -2399,7 +2399,7 @@ snapshots:
       mrmime: 2.0.1
       totalist: 3.0.1
 
-  skills@1.10.0:
+  skills@1.9.0:
     dependencies:
       nostics: 1.4.0
       tar: 7.5.24

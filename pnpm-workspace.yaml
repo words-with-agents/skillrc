@@ -4,7 +4,8 @@ catalog:
   "@types/node": ^26.6.6
   jsonc-parser: 3.3.1
   publint: ^0.3.25
-  skills: ^1.9.0
+  # 1.10 drops a skill whose SKILL.md links outside its source; fleetrc links or warns about those.
+  skills: 1.9.0
   smol-toml: 1.9.1
   tar: ^7.5.22
   tsdown: ^0.23.7
