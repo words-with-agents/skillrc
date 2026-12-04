@@ -1,3 +1,7 @@
+packages:
+  - .
+  - docs
+
 catalogMode: prefer
 
 catalog:
@@ -14,7 +18,14 @@ catalog:
   vite-plus: ^1.4.0
 
 allowBuilds:
-  esbuild: false
+  esbuild: true
+  vue-demi: true
+  workerd: true
 
 minimumReleaseAgeExclude:
   - fleethosts@0.1.0
+  # The docs site (docs/) runs on ViteHub 0.7.0, released on 2026-12-02.
+  - "vite-hub"
+  - "@vite-hub/*"
+  # vite-doctor checks the docs app (docs/check:doctor); words-with-agents publishes it.
+  - vite-doctor@0.3.1
