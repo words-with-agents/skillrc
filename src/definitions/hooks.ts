@@ -394,8 +394,7 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
     )
       throw new Error(`${at} has "${map}" that isn't an object of strings`);
   format.check?.(handler, at);
-  // Cursor's handlers may omit `type`, which `defaultType` stands for.
-  return handler as HookHandlerDef;
+  return handler as HookHandlerDef; // Cursor's handlers may omit `type`, which `defaultType` fills
 }
 
 function checkGroup(format: Format, group: unknown, at: string): HookGroup {

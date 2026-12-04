@@ -8,6 +8,7 @@
 // keys (`mcp_servers.x.command = "…"`) has no block of its own to replace, so it is refused.
 import { parse, stringify, TomlError } from "smol-toml";
 import { sameValue } from "./entries.ts";
+import { errorMessage } from "./errors.ts";
 import { dict, isRecord } from "./fs.ts";
 import type { Places } from "fleethosts/places";
 
@@ -45,7 +46,7 @@ function statements(text: string): Statement[] {
   };
   /** A quoted string from `i`, as written. */
   const quoted = () => {
-    const quote = text[i]!;
+    const quote = text.charAt(i);
     const triple = text.startsWith(quote.repeat(3), i);
     const from = i;
     i += triple ? 3 : 1;
@@ -67,6 +68,7 @@ function statements(text: string): Statement[] {
     const parts: string[] = [];
     for (;;) {
       spaces();
+      // A quoted string parses to a string.
       if (text[i] === '"' || text[i] === "'") parts.push(parse(`k = ${quoted()}`).k as string);
       else {
         const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 256))?.[0];
@@ -83,7 +85,7 @@ function statements(text: string): Statement[] {
   const value = () => {
     let depth = 0;
     while (i < text.length) {
-      const c = text[i]!;
+      const c = text.charAt(i);
       if (c === '"' || c === "'") quoted();
       else if (c === "#") while (i < text.length && text[i] !== "\n") i++;
       else if (c === "\n" || (c === "\r" && text[i + 1] === "\n")) {
@@ -150,7 +152,7 @@ function read(text: string): Record<string, unknown> {
       : isRecord(item) && !(item instanceof Date)
         ? dict(Object.entries(item).map(([k, v]) => [k, copy(v)]))
         : item;
-  return copy(doc) as Record<string, unknown>;
+  return dict(Object.entries(doc).map(([k, v]) => [k, copy(v)]));
 }
 
 /** `doc` without `table.name`, and without `table` once that leaves it empty. */
@@ -195,7 +197,7 @@ export function setTomlTable(
     before = read(text);
     all = statements(text);
   } catch (error) {
-    return { refused: `it is not TOML ${places.program} can edit: ${(error as Error).message}` };
+    return { refused: `it is not TOML ${places.program} can edit: ${errorMessage(error)}` };
   }
   const entry = [table, name];
 
@@ -254,10 +256,11 @@ export function setTomlTable(
       if (i > 0 || value === undefined) {
         const after = all.find((statement) => statement.start === end);
         const previous = all.find((statement) => statement.end === start);
-        const blank = (statement?: Statement) =>
-          statement?.kind === "blank" && /^\s*$/.test(text.slice(statement.start, statement.end));
-        if (blank(after) && (blank(previous) || start === 0)) end = after!.end;
-        else if (end === text.length && blank(previous)) start = previous!.start;
+        const blank = (statement: Statement) =>
+          statement.kind === "blank" && /^\s*$/.test(text.slice(statement.start, statement.end));
+        if (after && blank(after) && ((previous && blank(previous)) || start === 0))
+          end = after.end;
+        else if (end === text.length && previous && blank(previous)) start = previous.start;
       }
       out = out.slice(0, start) + (i === 0 ? body : "") + out.slice(end);
     }
@@ -286,7 +289,7 @@ export function setTomlTable(
   try {
     after = read(out);
   } catch (error) {
-    return { refused: `the edited file would not parse: ${(error as Error).message}` };
+    return { refused: `the edited file would not parse: ${errorMessage(error)}` };
   }
   if (!sameValue(without(before, table, name), without(after, table, name)))
     return { refused: `editing ${where} would change other tables, so nothing was written` };

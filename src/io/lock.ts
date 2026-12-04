@@ -54,11 +54,11 @@ export interface LockHolder {
  */
 const EMPTY_GRACE_MS = 2000;
 
-const optional = <T extends "string" | "number">(
-  raw: Record<string, unknown>,
-  key: string,
-  type: T,
-) => (typeof raw[key] === type ? (raw[key] as T extends "string" ? string : number) : undefined);
+const optionalString = (raw: Record<string, unknown>, key: string) =>
+  typeof raw[key] === "string" ? raw[key] : undefined;
+
+const optionalNumber = (raw: Record<string, unknown>, key: string) =>
+  typeof raw[key] === "number" ? raw[key] : undefined;
 
 export function readLock(file: string): { text: string; holder: LockHolder } | undefined {
   let text: string;
@@ -73,20 +73,22 @@ export function readLock(file: string): { text: string; holder: LockHolder } | u
   let raw: unknown;
   try {
     raw = JSON.parse(text);
-  } catch {}
+  } catch {
+    // Not JSON: an empty file, or a half-written one, which the pid 0 holder below stands for.
+  }
   if (isRecord(raw) && typeof raw.pid === "number")
     return {
       text,
       holder: {
         pid: raw.pid,
-        command: optional(raw, "command", "string"),
-        started: optional(raw, "started", "number"),
-        at: optional(raw, "at", "number") ?? mtime,
-        host: optional(raw, "host", "string"),
-        boot: optional(raw, "boot", "string"),
-        ns: optional(raw, "ns", "string"),
-        uptime: optional(raw, "uptime", "number"),
-        ticks: optional(raw, "ticks", "number"),
+        command: optionalString(raw, "command"),
+        started: optionalNumber(raw, "started"),
+        at: optionalNumber(raw, "at") ?? mtime,
+        host: optionalString(raw, "host"),
+        boot: optionalString(raw, "boot"),
+        ns: optionalString(raw, "ns"),
+        uptime: optionalNumber(raw, "uptime"),
+        ticks: optionalNumber(raw, "ticks"),
       },
     };
   return {

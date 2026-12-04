@@ -79,8 +79,10 @@ export interface CachedClone {
 export function collisions(paths: readonly string[]): Collision[] {
   const parts = paths.map((path) => path.split("/").map((part) => Buffer.from(part)));
   const byFolder = (a: Buffer[], b: Buffer[]) => {
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const order = Buffer.compare(a[i]!, b[i]!);
+    for (const [i, left] of a.entries()) {
+      const right = b[i];
+      if (right === undefined) break;
+      const order = Buffer.compare(left, right);
       if (order !== 0) return order;
     }
     return a.length - b.length;
@@ -112,8 +114,8 @@ export function refusals(paths: readonly string[]): Refusal[] {
   const found = new Map<string, string>();
   for (const path of paths) {
     const parts = path.split("/");
-    for (let i = 0; i < parts.length; i++) {
-      const problem = checkoutProblem(parts[i]!);
+    for (const [i, part] of parts.entries()) {
+      const problem = checkoutProblem(part);
       if (!problem) continue;
       found.set(parts.slice(0, i + 1).join("/"), problem);
       break;
@@ -259,9 +261,9 @@ function markedCommit(marker: string): Marker | undefined {
     return undefined;
   return {
     commit: raw.commit,
-    collisions: raw.collisions as Collision[],
-    refused: Array.isArray(raw.refused) ? (raw.refused as Refusal[]) : [],
-    submodules: Array.isArray(raw.submodules) ? (raw.submodules as string[]) : [],
+    collisions: raw.collisions,
+    refused: Array.isArray(raw.refused) ? raw.refused : [],
+    submodules: Array.isArray(raw.submodules) ? raw.submodules : [],
     // Trees written before the field left them out on every system.
     skipsRefused: typeof raw.skipsRefused === "boolean" ? raw.skipsRefused : true,
   };

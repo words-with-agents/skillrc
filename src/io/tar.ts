@@ -61,9 +61,7 @@ function readTar(places: Places, tar: Uint8Array, onEntry: (entry: ReadEntry) =>
     throw new Error("cannot enforce the tar header limit with this version of node-tar");
   let failed: Error | undefined;
   const parser = new Parser({ strict: true, zstd: false, onReadEntry: onEntry });
-  const consume = (parser as unknown as Record<symbol, (chunk: Buffer, offset: number) => void>)[
-    CONSUME_HEADER
-  ];
+  const consume = Reflect.get(parser, CONSUME_HEADER);
   if (typeof consume !== "function")
     throw new Error("cannot enforce the tar header limit with this version of node-tar");
   let headers = 0;
@@ -112,9 +110,10 @@ export function readTgz(places: Places, gz: Uint8Array): Map<string, Uint8Array>
     const chunks: Buffer[] = [];
     entry.on("data", (chunk: Buffer) => chunks.push(chunk));
     // A body that came in one chunk is a view of the unpacked archive, kept without a copy.
-    entry.on("end", () =>
-      files.set(path, chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)),
-    );
+    entry.on("end", () => {
+      const [only] = chunks;
+      files.set(path, only && chunks.length === 1 ? only : Buffer.concat(chunks));
+    });
   });
   return files;
 }
