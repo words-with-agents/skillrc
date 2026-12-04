@@ -45,7 +45,7 @@
     "check:doctor": "vite-doctor . --strict --max-warnings 0 --config doctor.config.json",
     "ready": "vp fmt && pnpm build && pnpm check && pnpm check:doctor && pnpm knip && pnpm test",
     "prepare": "vp config",
-    "knip": "knip && knip --production --include exports,files",
+    "knip": "knip && knip --production --include exports,types,files",
     "lint:words": "glosslint check README.md docs/content"
   },
   "dependencies": {
