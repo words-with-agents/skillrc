@@ -138,6 +138,7 @@ function onTabKey(event: KeyboardEvent, index: number) {
 /* The audience switch and its snippet share one frame, drawn like the docs' code frames: the switch is the frame's
    header, and the code block or install tabs inside drop their own frame. */
 .sr-hero-tabs {
+  position: relative;
   max-width: 36rem;
   margin-top: 1.75rem;
   overflow: hidden;

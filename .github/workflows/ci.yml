@@ -45,6 +45,9 @@ jobs:
           retention-days: 7
       - name: Check
         run: pnpm check
+      - name: Build docs
+        if: github.event_name == 'pull_request'
+        run: pnpm --filter skillrc-docs build
       # Vite Doctor fails on any error or warning in the docs app. Exceptions are documented at the affected lines.
       - run: pnpm --filter skillrc-docs check:doctor
       # The tests import the built entries by self-reference, so they run after the build.

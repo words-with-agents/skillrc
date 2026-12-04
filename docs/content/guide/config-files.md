@@ -134,18 +134,26 @@ It writes header tables only. It refuses, with the reason, text that doesn't par
 
 `readTomlTable(text, table, name)` reads one entry back, and throws when the text doesn't parse.
 
-`setTomlTable` works on text. To edit a file, hold the lock and write only if the file is unchanged, as `editConfigFile` does:
+`setTomlTable` works on text. To edit a file, lock the target, keep its mode, and write only if it is unchanged, as `editConfigFile` does. Resolve a symlink before locking: if the target is missing, `realpathSync` throws and leaves the link alone.
 
 ```ts
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { lockFile, readText, replaceIfUnchanged, setTomlTable } from "skillrc/io";
 
 const file = "/home/me/.codex/config.toml";
-const release = lockFile(file);
+const target = lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()
+  ? realpathSync(file)
+  : file;
+const release = lockFile(target);
 if (release) {
   try {
-    const before = readText(file);
+    const before = readText(target);
     const edited = setTomlTable(places, before ?? "", "mcp_servers", "github", server);
-    if ("text" in edited) replaceIfUnchanged(places, file, before, edited.text, 0o600);
+    if ("refused" in edited) throw new Error(edited.refused);
+    if (edited.text !== (before ?? "")) {
+      const mode = before === undefined ? 0o600 : statSync(target).mode & 0o7777;
+      replaceIfUnchanged(places, target, before, edited.text, mode);
+    }
   } finally {
     release();
   }

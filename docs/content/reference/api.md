@@ -410,7 +410,9 @@ function saveState(places: Places, state: State): void
 | `adoptSkill(places, plan, path, { dryRun? })` | Moves a hand-made skill folder into the personal source |
 | `diffSkill(places, plan, name)` | Local edits against upstream, or a held update against what is installed, as a diff |
 | `diffPending(places, plan)` | Every update the sources hold |
-| `diffEntry(places, kinds, plan, id)` | An MCP entry in the agent's config against what the plan gives it |
+| `diffEntry(places, kinds, loadPlan, id)` | An MCP entry in the agent's config against what the plan gives it |
+
+`diffEntry` takes a loader, `loadPlan: () => Promise<Plan>`, rather than a loaded `Plan`.
 
 `editForks` returns a `PlanEdit`, `{ file, push, check, save }`, that records the fork in your config. skillrc calls `check` before it moves a file, and `save` after.
 

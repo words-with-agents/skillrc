@@ -29,9 +29,12 @@ const places = standardPlaces("mytool");
 ```ts
 import { editConfigFile } from "skillrc/io";
 
-const result = editConfigFile(places, "/home/me/.claude/settings.json", () => [
-  { path: ["env", "MYTOOL_HOME"], value: "/home/me/.config/mytool" },
-]);
+const result = editConfigFile(
+  places,
+  "/home/me/.claude/settings.json",
+  () => [{ path: ["env", "MYTOOL_HOME"], value: "/home/me/.config/mytool" }],
+  { create: true },
+);
 ```
 
 ### Read the result

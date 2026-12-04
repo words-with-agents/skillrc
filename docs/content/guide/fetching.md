@@ -80,7 +80,7 @@ Each tarball is checked against the registry's `integrity` or `shasum`, and refu
 
 ### Limits
 
-A server that stops answering would hold the sync and its lock forever, so every download has limits:
+A server that stops answering would hold the sync and its lock forever. `createCappedFetch` uses these defaults:
 
 | Limit | Value |
 | --- | --- |
@@ -88,27 +88,26 @@ A server that stops answering would hold the sync and its lock forever, so every
 | One download | 5 minutes |
 | All downloads of one source | 15 minutes |
 | Downloads of one source at once | 8 |
-| A tarball, packed or unpacked | 100 MB |
-| Entries in an archive | 50,000 |
 
 `<PROGRAM>_FETCH_WAIT_MS` shortens the 30-second wait, for tests.
 
 `createCappedFetch(places, refused, budget?)` returns a `fetch` with these limits, for code that downloads on its own. Failed downloads go into `refused`. `guardedFetch(problem)` returns a `fetch` that checks every URL it would request, redirects included, and never requests one with a problem.
 
+`fetchNpm` uses separate deadlines: 30 seconds for the packument (registry metadata), including any fallback request, and 60 seconds for the tarball. Tarballs are capped at 100 MB packed or unpacked, and archive readers cap the number of entries at 50,000.
+
 `tarFileSizes` and `zipEntries` list an archive's files and sizes without reading their bodies.
 
 ## The sync lock
 
-One sync at a time may write a state folder. The lock is a file, `<state>/sync.lock`, that holds who took it: pid, command, start time, host, boot and pid namespace.
+One sync at a time may write a state folder. The lock is a file, `<state>/sync.lock`, that holds who took it: pid, command, start time, host, boot and pid namespace. If a command reads state before updating it, do both inside `withSyncLock`. This example just reads the state:
 
 ```ts
-import { lockText, takeLock } from "skillrc/io";
-import { placePaths } from "fleethosts/places";
+import { loadState, withSyncLock } from "skillrc/sync";
 
-const note = takeLock(places, placePaths(places).lock(), lockText("merge"));
+const state = await withSyncLock(places, "inspect", async () => loadState(places));
 ```
 
-`takeLock` creates the file whole or not at all. While a live holder has it, it throws `LockHeldError`, such as `another mytool sync is running (pid 4182)`. A stale lock is broken, and the note says why:
+`withSyncLock` creates the state directory if needed and releases the lock when the callback completes or throws. The lower-level `takeLock` creates the lock file whole or not at all. While a live holder has it, `takeLock` throws `LockHeldError`, such as `another mytool sync is running (pid 4182)`. A stale lock is broken, and `takeLock` returns a note that says why:
 
 - its process is gone, or its pid now belongs to another program
 - the machine restarted since it was taken
