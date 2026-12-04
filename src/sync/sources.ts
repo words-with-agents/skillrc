@@ -92,7 +92,7 @@ import {
   type VendoredSource,
 } from "./plan.ts";
 import { teamGitProblem, teamUrlProblem } from "./teamurl.ts";
-import type { FileItems, PendingUpdate, SourceState, State } from "./state.ts";
+import type { FileItems, InstalledCopy, PendingUpdate, SourceState, State } from "./state.ts";
 
 export interface SkillEntry {
   name: string;
@@ -622,13 +622,12 @@ async function discoverInPlace(
 
 function parsePorcelain(output: string): string[] {
   const files: string[] = [];
-  const entries = output.split("\0");
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
+  const entries = output.split("\0").values();
+  for (const entry of entries) {
     if (entry.length < 4) continue;
     files.push(entry.slice(3));
     // Renames and copies are followed by their original path.
-    if (entry[0] === "R" || entry[0] === "C") files.push(entries[++i] ?? "");
+    if (entry[0] === "R" || entry[0] === "C") files.push(entries.next().value ?? "");
   }
   return files.filter(Boolean);
 }
@@ -1088,8 +1087,8 @@ async function nameClashes(
     .split("\0")
     .filter(Boolean)
     .map((line) => {
-      const [meta, path] = line.split("\t") as [string, string];
-      return { blob: meta.split(" ")[1]!, path };
+      const [meta = "", path = ""] = line.split("\t");
+      return { blob: meta.split(" ")[1], path };
     });
   windowsNames(source, refusals(entries.map((entry) => entry.path)), warnings);
   const found = collisions(entries.map((entry) => entry.path));
@@ -1099,14 +1098,11 @@ async function nameClashes(
     );
   const clashes = new Map<string, string>();
   if (found.length === 0) return clashes;
-  const groups = new Map<string, typeof entries>();
-  for (const entry of entries) {
-    const key = pathKey(entry.path);
-    groups.set(key, [...(groups.get(key) ?? []), entry]);
-  }
+  const groups = Map.groupBy(entries, (entry) => pathKey(entry.path));
   for (const group of groups.values()) {
-    if (group.length < 2) continue;
     group.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+    const [first, second] = group;
+    if (!first || !second) continue;
     const blobs = new Set(group.map((entry) => entry.blob));
     let explained = true;
     let keptOnDisk = true;
@@ -1116,14 +1112,14 @@ async function nameClashes(
         ? await gitOut(["hash-object", "--", entry.path], dir)
         : undefined;
       if (onDisk === undefined || !blobs.has(onDisk)) explained = false;
-      if (entry === group[0] && onDisk !== entry.blob) keptOnDisk = false;
+      if (entry === first && onDisk !== entry.blob) keptOnDisk = false;
     }
     if (!explained) continue;
-    for (const entry of group) clashes.set(entry.path, group[0]!.path);
+    for (const entry of group) clashes.set(entry.path, first.path);
     if (write && !keptOnDisk)
       await git(["checkout-index", "--force", "-z", "--stdin"], {
         cwd: dir,
-        input: `${group[0]!.path}\0`,
+        input: `${first.path}\0`,
       });
   }
   return clashes;
@@ -1196,23 +1192,24 @@ export async function syncLocal(
   out.skills = await discoverInPlace(ctx.places, source, source.local, out.warnings);
   // A folder has no commits to compare, so each skill's files are hashed, as the store's are, and
   // the changes go to hooks as paths inside the folder.
-  const now = new Map(out.skills.map((skill) => [skill.name, hashDir(ctx.places, skill.dir)]));
+  const hashed = out.skills.map((skill) => ({ skill, hashes: hashDir(ctx.places, skill.dir) }));
+  const now = new Set(out.skills.map((skill) => skill.name));
   const at = (name: string, path: string | undefined) => filesAt(source, { name, path });
   for (const [name, record] of Object.entries(state.skills))
     if (!now.has(name))
       out.changed.push(
         ...Object.keys(record.hashes).map((file) => `${at(name, record.path)}${file}`),
       );
-  for (const skill of out.skills) {
-    const files = changedFiles(state.skills[skill.name]?.hashes ?? {}, now.get(skill.name)!);
+  for (const { skill, hashes } of hashed) {
+    const files = changedFiles(state.skills[skill.name]?.hashes ?? {}, hashes);
     out.changed.push(...files.map((file) => `${at(skill.name, skill.path)}${file}`));
   }
   if (!state.fetchedAt) out.status = "installed";
   else if (out.changed.length > 0) out.status = "updated";
   state.skills = dict(
-    out.skills.map((skill) => [
+    hashed.map(({ skill, hashes }) => [
       skill.name,
-      { hashes: now.get(skill.name)!, ...(skill.path === undefined ? {} : { path: skill.path }) },
+      { hashes, ...(skill.path === undefined ? {} : { path: skill.path }) },
     ]),
   );
   state.fetchedAt = ctx.now;
@@ -1512,6 +1509,7 @@ async function openVendored(
             `${source.id}: left out ${path}: macOS and Windows keep it in the same folder as ${kept}`,
           );
       windowsNames(source, clone.refused, warnings);
+      const { repo } = clone;
       let gitEmpty = false;
       const handle = await discover(clone.dir, source.skills).catch(async (error: unknown) => {
         const empty = isDiagnostic(error, "SKILLS_NO_VALID_SKILLS");
@@ -1536,14 +1534,14 @@ async function openVendored(
         root: clone.dir,
         submodules: clone.submodules,
         earlier: async (path: string, live: string) =>
-          clone.repo !== undefined &&
+          repo !== undefined &&
           (
             await Promise.all(
               [...new Set([state.commit, clone.previous])]
                 .filter(
                   (commit): commit is string => commit !== undefined && commit !== clone.commit,
                 )
-                .map((commit) => copyOfCommit(ctx.places, clone.repo!, commit, path, live)),
+                .map((commit) => copyOfCommit(ctx.places, repo, commit, path, live)),
             )
           ).some(Boolean),
       };
@@ -1738,10 +1736,10 @@ async function copyOfCommit(
     const [mode, type, id] = line.slice(0, tab).split(" ");
     const file = line.slice(tab + 1);
     const rel = path === "." ? file : file.slice(path.length + 1);
-    if (type !== "blob" || notCopied(rel)) continue;
+    if (type !== "blob" || id === undefined || notCopied(rel)) continue;
     // A link is copied as what it resolves to, which the tree does not say.
     if (mode === "120000") return false;
-    want.set(rel, id!);
+    want.set(rel, id);
   }
   const have = listFiles(places, live);
   if (have.length !== want.size) return false;
@@ -1793,7 +1791,9 @@ async function indexEntries(url: string): Promise<{ name: string; at: string }[]
         let at = `${base}/${posix.dirname(path)}/${entry.name}/`;
         try {
           if (typeof entry.url === "string") at = new URL(entry.url, file).toString();
-        } catch {}
+        } catch {
+          // An entry url that does not parse leaves the folder address built above.
+        }
         return [{ name: entry.name, at }];
       });
     } catch {
@@ -1959,7 +1959,9 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
       if (typeof entry.url === "string")
         try {
           archives.set(new URL(entry.url, url).toString(), name);
-        } catch {}
+        } catch {
+          // A url that does not parse is never downloaded, so no archive is checked against it.
+        }
       if (!Array.isArray(entry.files)) continue;
       folders.set(new URL(`${encodeURIComponent(name)}/`, url).toString(), name);
       folders.set(new URL(`${name}/`, url).toString(), name);
@@ -1979,17 +1981,14 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
       return why === undefined ? undefined : `was refused: ${why}`;
     },
     after(url, body, unpacked) {
-      let path = "";
-      try {
-        path = new URL(url).pathname;
-      } catch {}
-      if (INDEX_FILE.test(path)) {
+      if (INDEX_FILE.test(urlPath(url))) {
         learn(url, body);
         return undefined;
       }
       const name = skillOf(url);
       if (name === undefined) return undefined;
-      if (skipped.has(name)) return `was refused: ${skipped.get(name)!}`;
+      const refused = skipped.get(name);
+      if (refused !== undefined) return `was refused: ${refused}`;
       if (!archives.has(url)) {
         const over = count(name, 1, body.byteLength);
         return over === undefined ? undefined : skip(name, over);
@@ -2007,7 +2006,7 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
           size += entry.size;
         }
       } catch (error) {
-        return skip(name, (error as Error).message);
+        return skip(name, message(error));
       }
       if (files > SKILL_LIMITS.files)
         return skip(name, `it holds more than ${SKILL_LIMITS.files} files`);
@@ -2015,6 +2014,15 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
       return over === undefined ? undefined : skip(name, over);
     },
   };
+}
+
+/** The path of a URL, or "" for one that does not parse, as a download of it fails anyway. */
+function urlPath(url: string) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -2033,10 +2041,7 @@ function* archiveFiles(
     yield* tarFileSizes(places, unpacked ?? body);
     return;
   }
-  let path = "";
-  try {
-    path = new URL(url).pathname;
-  } catch {}
+  const path = urlPath(url);
   if ((body[0] === 0x50 && body[1] === 0x4b) || path.toLowerCase().endsWith(".zip")) {
     for (const entry of zipEntries(places, body)) if (!entry.directory) yield entry;
     return;
@@ -2116,13 +2121,7 @@ function digestFetch(original: typeof fetch, mismatched: Map<string, string>): t
   return async (input, init) => {
     const response = await original(input, init);
     const url = input instanceof Request ? input.url : String(input);
-    const path = (() => {
-      try {
-        return new URL(url).pathname;
-      } catch {
-        return "";
-      }
-    })();
+    const path = urlPath(url);
     const listed = expected.get(url);
     if (!response.ok || (!listed && !INDEX_FILE.test(path))) return response;
     const body = new Uint8Array(await response.arrayBuffer());
@@ -2147,7 +2146,9 @@ function digestFetch(original: typeof fetch, mismatched: Map<string, string>): t
               name: entry.name,
               digest: entry.digest,
             });
-      } catch {}
+      } catch {
+        // An index that is not JSON, or lists a url that does not parse, is left for `skills` to reject.
+      }
     const copy = new Response(body, {
       status: response.status,
       statusText: response.statusText,
@@ -2374,7 +2375,7 @@ async function earlierCopies(
 function rememberGitDiscovery(source: VendoredSource, state: SourceState, opened: Opened) {
   if (source.kind !== "git") return;
   state.gitDiscovery = gitDiscovery(source);
-  if ("gitEmpty" in opened && opened.gitEmpty) state.gitEmpty = true;
+  if (opened.gitEmpty) state.gitEmpty = true;
   else delete state.gitEmpty;
 }
 
@@ -2603,7 +2604,9 @@ function linkedSkillMds(
     let real: string | undefined;
     try {
       real = realpathSync(file);
-    } catch {}
+    } catch {
+      // A link to nothing leaves `real` unset, and the warning below says so.
+    }
     if (real && inside(realRoot, real) && statSync(real).isFile()) {
       rmSync(join(dir, "SKILL.md"), { force: true });
       copyFileSync(real, join(dir, "SKILL.md"));
@@ -2632,10 +2635,11 @@ function carryRenames(
   const now = new Set(upstream.map((skill) => skill.name));
   for (const skill of upstream) {
     if (state.skills[skill.name]) continue;
-    const old = Object.keys(state.skills).find(
-      (name) => !now.has(name) && nameKey(name) === nameKey(skill.name),
+    const prior = Object.entries(state.skills).find(
+      ([name]) => !now.has(name) && nameKey(name) === nameKey(skill.name),
     );
-    if (old === undefined) continue;
+    if (prior === undefined) continue;
+    const [old, record] = prior;
     if (!ctx.dryRun) {
       const from = storePaths(ctx.storeDir, old);
       const to = storePaths(ctx.storeDir, skill.name);
@@ -2646,7 +2650,7 @@ function carryRenames(
           renameFolder(from[kind], to[kind]);
         }
     }
-    state.skills[skill.name] = state.skills[old]!;
+    state.skills[skill.name] = record;
     delete state.skills[old];
     if (state.pending[old]) {
       state.pending[skill.name] = state.pending[old];
@@ -2892,45 +2896,37 @@ function dropVendoredSkill(
   out: SourceResult,
   run: ApplyRun,
   name: string,
+  record: InstalledCopy,
   heldBack: ReadonlySet<string>,
   reviewRemovals: ReadonlySet<string> | undefined,
 ) {
   const paths = storePaths(ctx.storeDir, name);
   if (heldBack.has(name)) {
-    out.skills.push({ name, dir: paths.live, path: state.skills[name]?.path });
+    out.skills.push({ name, dir: paths.live, path: record.path });
     return;
   }
   if (run.edited.has(name) || (run.review && (reviewRemovals?.has(name) ?? true))) {
     if (run.edited.has(name))
       out.warnings.push(`${source.id}: ${name} is gone upstream but has local edits, so it stays`);
-    else
-      holdVendored(
-        state,
-        ctx,
-        run,
-        name,
-        undefined,
-        "review",
-        Object.keys(state.skills[name]?.hashes ?? {}),
-      );
+    else holdVendored(state, ctx, run, name, undefined, "review", Object.keys(record.hashes));
     out.skills.push({
       name,
       dir: paths.live,
-      path: state.skills[name]?.path,
+      path: record.path,
       retainedRemoval: true,
     });
     return;
   }
   if (run.write) {
     // Edits were looked for before the fetch; one saved since then keeps the skill.
-    const late = removeUnchanged(ctx.places, paths.live, state.skills[name]!.hashes);
+    const late = removeUnchanged(ctx.places, paths.live, record.hashes);
     if (late.length > 0) {
       out.edited.push({ skill: name, files: late });
       out.warnings.push(`${source.id}: ${name} is gone upstream but has local edits, so it stays`);
       out.skills.push({
         name,
         dir: paths.live,
-        path: state.skills[name]?.path,
+        path: record.path,
         retainedRemoval: true,
       });
       return;
@@ -2988,9 +2984,9 @@ function applyVendored(
     if (heldBack.has(entry.skill) && !run.pending.has(entry.skill))
       run.pending.set(entry.skill, entry);
   const kept = new Set(chosen.filter((skill) => staged.has(skill.name)).map((skill) => skill.name));
-  for (const name of Object.keys(state.skills))
+  for (const [name, record] of Object.entries(state.skills))
     if (!kept.has(name))
-      dropVendoredSkill(source, state, ctx, out, run, name, heldBack, reviewRemovals);
+      dropVendoredSkill(source, state, ctx, out, run, name, record, heldBack, reviewRemovals);
   out.pending = [...run.pending.values()].sort((a, b) => (a.skill < b.skill ? -1 : 1));
   if (run.write)
     for (const name of Object.keys(state.pending))
@@ -3071,10 +3067,10 @@ function definitionText(file: string): string | undefined {
  * A kind's records shaped as a source's, so the store code for skills keeps its items: an item is
  * a folder of one file, named by `itemName`. The view shares its records with `state`.
  */
-function itemsView(state: SourceState, kind: ItemKind): SourceState {
+function itemsView(state: SourceState, kind: ItemKind) {
   const files = (state.files ??= {});
-  const items = (files[kind] ??= { items: dict(), pending: dict() });
-  return { ...state, skills: items.items, pending: items.pending };
+  const records = (files[kind] ??= { items: dict(), pending: dict() });
+  return { view: { ...state, skills: records.items, pending: records.pending }, records };
 }
 
 /** Forgets a kind with nothing recorded, and its store folder. */
@@ -3213,8 +3209,7 @@ function vendoredFiles(
   const firstRun = !state.fetchedAt;
   const reviewing = source.update === "review" && !ctx.apply;
   for (const kind of fileKindsOf(source, state)) {
-    const view = itemsView(state, kind);
-    const records = state.files![kind]!;
+    const { view, records } = itemsView(state, kind);
     const kindCtx = { ...ctx, storeDir: join(ctx.storeDir, kind) };
     const sub = result(source, "unchanged");
     for (const name of new Set([...Object.keys(view.skills), ...Object.keys(view.pending)]))
@@ -3277,12 +3272,11 @@ function vendoredFiles(
           commit: source.kind === "git" ? version : undefined,
         });
         if (ctx.dryRun && !isFileKind(kind))
-          for (const name of [...sub.added, ...sub.updated])
-            if (staged.has(name))
-              stagedTexts.set(
-                name,
-                definitionText(join(staged.get(name)!, posix.basename(itemPath(name)))),
-              );
+          for (const name of [...sub.added, ...sub.updated]) {
+            const dir = staged.get(name);
+            if (dir !== undefined)
+              stagedTexts.set(name, definitionText(join(dir, posix.basename(itemPath(name)))));
+          }
       } finally {
         rmSync(staging, { recursive: true, force: true });
       }
