@@ -9,7 +9,7 @@ catalog:
   jsonc-parser: 3.3.1
   publint: ^0.3.25
   # 1.10 drops a skill whose SKILL.md links outside its source; fleetrc links or warns about those.
-  skills: 1.9.0
+  skills: 1.10.1
   smol-toml: 1.9.1
   tar: ^7.5.22
   tsdown: ^0.23.7
@@ -29,3 +29,5 @@ minimumReleaseAgeExclude:
   - "@vite-hub/*"
   # vite-doctor checks the docs app (docs/check:doctor); words-with-agents publishes it.
   - vite-doctor@0.3.1
+  # skills 1.10.1 was released on 2026-12-04.
+  - skills@1.10.1
