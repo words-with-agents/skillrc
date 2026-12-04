@@ -1,16 +1,8 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UserError } from "./errors.ts";
 import { execSignal, git, GitError } from "fleethosts/exec";
-import { isRecord, isRunning, readJsonOrNothing, sha256, writeJson } from "./fs.ts";
+import { isRecord, isRunning, readJsonOrNothing, samePath, sha256, writeJson } from "./fs.ts";
 import { checkoutProblem, GIT_FOLDER, nameKey } from "./names.ts";
 import type { Places } from "fleethosts/places";
 
@@ -527,12 +519,8 @@ async function usable(repo: string, runGit: typeof git): Promise<boolean> {
   if (run.code === null && !run.timedOut) throw new GitError(["rev-parse"], run);
   const gitDir = run.code === 0 ? run.stdout.trim() : undefined;
   if (gitDir === undefined) return false;
-  // The native realpath expands Windows 8.3 names (RUNNER~1), which git prints in full.
-  const real = (path: string) => {
-    const resolved = realpathSync.native(path);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
-  return real(gitDir) === real(repo);
+  // samePath reads Windows 8.3 names (RUNNER~1) as the full names git prints.
+  return samePath(gitDir, repo);
 }
 
 /** Splits `<repo>//<path>` (as in `github:org/repo//team.json`) into the repository and the file. */

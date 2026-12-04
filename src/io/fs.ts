@@ -531,11 +531,12 @@ export function recoverReplaced(dir: string) {
   if (!existsSync(dir)) return;
   recoverRenames(dir);
   for (const name of readdirSync(dir)) {
-    const [, original, , kind] = REPLACING.exec(name) ?? [];
+    const match = REPLACING.exec(name);
+    const original = match?.[1];
     if (original === undefined) continue;
     const path = join(dir, name);
     const target = join(dir, original);
-    if (kind === "old" && lstat(target) === undefined) renameSync(path, target);
+    if (match?.[3] === "old" && lstat(target) === undefined) renameSync(path, target);
     else rmSync(path, { recursive: true, force: true });
   }
 }
@@ -591,8 +592,9 @@ export function renameFolder(from: string, to: string): boolean {
  */
 export function recoverRenames(dir: string, names?: ReadonlySet<string>) {
   for (const name of readdirSync(dir)) {
-    const [, original, pid] = RENAMING.exec(name) ?? [];
-    if (original === undefined || isRunning(Number(pid)) || (names && !names.has(original)))
+    const match = RENAMING.exec(name);
+    const original = match?.[1];
+    if (original === undefined || isRunning(Number(match?.[2])) || (names && !names.has(original)))
       continue;
     const restored = join(dir, original);
     if (lstat(restored) === undefined) renameSync(join(dir, name), restored);
@@ -670,8 +672,9 @@ export function jsonTemp(path: string, pid = process.pid): string {
 
 /** Who wrote a temporary file named by `jsonTemp`, or undefined for any other name. */
 export function jsonTempWriter(name: string): { owner: string; pid: number } | undefined {
-  const [, writer, pid] = /\.json\.([A-Za-z0-9-]+)\.(\d+)\.[0-9a-f]{12}\.tmp$/.exec(name) ?? [];
-  return writer === undefined ? undefined : { owner: writer, pid: Number(pid) };
+  const match = /\.json\.([A-Za-z0-9-]+)\.(\d+)\.[0-9a-f]{12}\.tmp$/.exec(name);
+  const owner = match?.[1];
+  return owner === undefined ? undefined : { owner, pid: Number(match?.[2]) };
 }
 
 /** Writes JSON through a temporary file, so a crash never leaves half a file. */
