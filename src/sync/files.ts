@@ -1,6 +1,6 @@
 // Files a source gives agents besides skills: an instruction file, subagents and commands. Each
 // file is an item, `<kind>/<path in the source>`. A vendored source keeps each item in its store
-// as a folder of one file (sources.ts), so edits, review, diff and merge work as for skills, and
+// as a folder of one file (sources/items.ts), so edits, review, diff and merge work as for skills, and
 // sync links each item to the path where every agent it goes to reads that kind (kinds.ts). The
 // `mcp` and `agentHooks` definition files are items too, kept the same way, but never linked:
 // entrysync.ts merges what they define into each agent's config.
