@@ -33,10 +33,10 @@ export default defineNuxtConfig({
   vitehub: {
     name: 'skillrc-docs',
     database: host === 'cloudflare'
-      ? { driver: 'cloudflare', databaseName: 'skillrc-docs', databaseId: process.env.SKILLRC_DOCS_D1_ID, migrateOnDeploy: true }
+      ? { driver: 'cloudflare', databaseName: 'skillrc-docs', databaseId: 'e8e262ec-c862-4430-8c11-e99120c1f814', migrateOnDeploy: true }
       : true,
     kv: host === 'cloudflare'
-      ? { driver: 'cloudflare', namespaceName: 'skillrc-docs', namespaceId: process.env.SKILLRC_DOCS_KV_ID }
+      ? { driver: 'cloudflare', namespaceName: 'skillrc-docs', namespaceId: '4954ac3c9d6d4b14aaae904ec8510375' }
       : true,
     console: true,
   },
@@ -45,6 +45,11 @@ export default defineNuxtConfig({
       wrangler: {
         routes: [{ pattern: 'skillrc.loadsheet.dev', custom_domain: true }],
         workers_dev: false,
+        // The public key of the ViteHub Console link of skillrc.loadsheet.dev (app c213a3b6), so the Console's signed
+        // requests verify.
+        vars: {
+          VITEHUB_CONSOLE_KEY_CONSOLE_C213A3B6: 'do_iiCpY5rfGVcBp2cn0Vbh4RJkEw0DJ8Ci9M8a1QII',
+        },
       },
     },
   },

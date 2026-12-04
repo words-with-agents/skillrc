@@ -7,8 +7,8 @@ In [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/b
 | Build command | `pnpm --filter skillrc-docs build` |
 | Deploy command | `pnpm --filter skillrc-docs run deploy` |
 
-Before the first build, create or locate the `skillrc-docs` D1 database and KV namespace. Set their IDs in the Workers Builds environment as `SKILLRC_DOCS_D1_ID` and `SKILLRC_DOCS_KV_ID`. The build detects Workers Builds and writes the `DB` and `KV` bindings to `docs/.output/server/wrangler.json`.
+The D1 database and KV namespace that `vitehub deploy --host cloudflare` created are pinned by id in `nuxt.config.ts`, because Workers Builds builds from a clean checkout. The build detects Workers Builds and writes the `DB` and `KV` bindings to `docs/.output/server/wrangler.json`.
 
 Configure a Workers Builds API token scoped to the target account with the permissions required to deploy the Worker **and** D1 Write (shown as **D1: Edit** when creating the token). The default build token does not have D1 Write. Use the workspace deploy command instead of the default `wrangler deploy`: the workspace script applies pending D1 migrations without prompting and uploads the Worker only if the migration command succeeds.
 
-Set the Console public key as a **Worker runtime secret** named `VITEHUB_CONSOLE_KEY_<NAME>`, using the name and public value from ViteHub Console setup. Do not put the private key on the Worker. Keep credentials out of the repository.
+The public key of the ViteHub Console link is in `nuxt.config.ts`, under `nitro.cloudflare.wrangler.vars` as `VITEHUB_CONSOLE_KEY_CONSOLE_C213A3B6`. It is public, so it is not a secret. Do not put the private key on the Worker. Keep credentials out of the repository.
