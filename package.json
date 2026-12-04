@@ -1,0 +1,67 @@
+{
+  "name": "skillrc",
+  "version": "0.0.0",
+  "description": "Write agent config files and sync skills, hooks and MCP servers from git, npm and local folders into every coding agent.",
+  "keywords": [
+    "agent-skills",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "hooks",
+    "mcp",
+    "skills",
+    "sync"
+  ],
+  "homepage": "https://github.com/words-with-agents/skillrc#readme",
+  "bugs": "https://github.com/words-with-agents/skillrc/issues",
+  "license": "MIT",
+  "author": "onmax",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/words-with-agents/skillrc.git"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./io": "./dist/io.mjs",
+    "./definitions": "./dist/definitions.mjs",
+    "./sync": "./dist/sync.mjs",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsdown",
+    "lint": "vp lint",
+    "fmt": "vp fmt",
+    "typecheck": "tsrs --noEmit",
+    "test": "vp test",
+    "check": "vp check && pnpm typecheck",
+    "ready": "vp fmt && pnpm build && pnpm check && pnpm test",
+    "prepare": "vp config"
+  },
+  "dependencies": {
+    "fleethosts": "https://pkg.pr.new/words-with-agents/fleethosts@73b9e77",
+    "jsonc-parser": "catalog:",
+    "skills": "catalog:",
+    "smol-toml": "catalog:",
+    "tar": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "publint": "catalog:",
+    "tsdown": "catalog:",
+    "tsrs": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "packageManager": "pnpm@12.16.1"
+}

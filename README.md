@@ -1,1 +1,57 @@
 # skillrc
+
+A library that writes coding agents' config files and syncs skills, hooks and MCP servers into every agent from git, npm and local folders. It has no CLI and parses no arguments. [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it.
+
+```sh
+npm install skillrc
+```
+
+Every function that reads or writes a program's own files takes a `Places`: the program's name and its folders. The library names no program; a caller passes its own. `Places` and `standardPlaces` come from [fleethosts](https://github.com/words-with-agents/fleethosts).
+
+```ts
+import { standardPlaces } from "fleethosts/places";
+
+// { program: "mytool", state: "~/.local/state/mytool", config: "~/.config/mytool" }
+const places = standardPlaces("mytool");
+```
+
+## `skillrc/io`
+
+Edit config files that agents and users also write. A JSON, JSONC or TOML file keeps its comments, key order and layout outside the edited key. It also holds git and npm fetches, the git cache, locks, globs, tar archives, file hashes, and the links it makes in agents' folders.
+
+```ts
+import { editConfigFile } from "skillrc/io";
+
+editConfigFile(places, "/home/me/.claude/settings.json", () => [
+  { path: ["env", "MY_FLAG"], value: "1" },
+]);
+```
+
+## `skillrc/definitions`
+
+Read hook and MCP server definitions, and turn them into each agent's own format.
+
+```ts
+import { mcpEntries, parseMcpFile } from "skillrc/definitions";
+
+const { servers, problems } = parseMcpFile(places, text);
+const { entries } = mcpEntries("codex", servers);
+```
+
+## `skillrc/sync`
+
+The sync engine. It fetches skills from git, npm and local folders and links them into each agent's folder. The caller gives it a `SyncHost`, which loads the plan from the caller's own config.
+
+```ts
+import { sync } from "skillrc/sync";
+
+const report = await sync(places, host, { dryRun: true });
+```
+
+The library writes only when its caller asks.
+
+## Redistributing
+
+`skillrc/sync` bundles the [`skills`](https://www.npmjs.com/package/skills) package and the code it bundles with it. When you redistribute a standalone build that bundles `skillrc/sync`, include the package's `dist/third-party` directory alongside the resulting bundle. It holds the licenses and notices for the vendored code.
+
+MIT licensed.
