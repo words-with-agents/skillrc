@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      // The three package entries come from tsdown.config.ts. Added here: the fetch adapter that
+      // config injects into the bundled skills copy, and the tests.
+      "entry": ["src/sync/skills-fetch.ts", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"],
+      // `script` gives a test a pseudo-terminal; util-linux ships it.
+      "ignoreBinaries": ["script"],
+    },
+    "docs": {
+      // Loaded by Nuxt and ViteHub by folder convention, which knip does not follow.
+      "entry": ["app/components/content/*.vue", "parser.ts", "server/databases/*.ts"],
+      // Icon packs are used by `i-<pack>-<name>` strings in the config, content and parser.
+      "ignoreDependencies": ["@iconify-json/simple-icons", "@iconify-json/vscode-icons"],
+    },
+  },
+}
