@@ -171,7 +171,8 @@ function planCodex(
       list = decided.list;
     }
     if (list.length > 0) {
-      const items = list as HookItem[]; // the file's own groups, which codexHooksWith passes through unread
+      // SAFETY: the file's own groups, which codexHooksWith passes through unread.
+      const items = list as HookItem[];
       (desired[name] ??= dict())[event] = items;
     }
   }

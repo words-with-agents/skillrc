@@ -237,6 +237,7 @@ function cleanMergeScratch(scratch: string) {
 
 /** The inventory `retireMergeScratch` wrote to its `retired` file before it started deleting. */
 function recordedInventory(text: string): ReturnType<typeof mergeInventory> {
+  // doctor-disable-next-line typescript/boundaries/no-unvalidated-deserialization -- the file is the scratch record this program wrote just before retiring a merge
   return JSON.parse(text);
 }
 
@@ -310,6 +311,7 @@ function finishMergeUnit(places: Places, scratch: string, target: string) {
       const incoming = mergeIncoming(scratch);
       const next = join(incoming, "next");
       // Written by `replaceMergeUnit` as `ready`, then renamed to `publish`.
+      // doctor-disable-next-line typescript/boundaries/no-unvalidated-deserialization -- the file is the publish marker this program wrote, and both fields are optional
       const expected: { incoming?: string; previous?: string } = JSON.parse(
         readFileSync(publishing, "utf8"),
       );

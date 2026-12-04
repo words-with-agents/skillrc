@@ -27,7 +27,8 @@ skillrc is the library that writes coding agents' config and syncs skills, hooks
 | Lint and format changed files | `vp check --fix <files>`                                                            |
 | Lint, format and types        | `pnpm check`                                                                        |
 | Everything before a PR        | `pnpm ready`                                                                        |
-| Docs site                     | `pnpm --filter skillrc-docs build && pnpm --filter skillrc-docs check:doctor`       |
+| Docs site                     | `pnpm --filter skillrc-docs build`                                                  |
+| Vite Doctor, strict           | `pnpm check:doctor`                                                                 |
 
 ## Conventions
 

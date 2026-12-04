@@ -6,7 +6,7 @@ import { detectHost } from 'vite-hub'
 const host = detectHost() ?? 'node'
 
 export default defineNuxtConfig({
-  modules: ['vite-hub/nuxt', 'vite-hub/docs/nuxt'],
+  modules: ['vite-hub/nuxt', 'vite-hub/docs/nuxt', 'vite-doctor/nuxt'],
   docs: {
     site: {
       name: 'skillrc',

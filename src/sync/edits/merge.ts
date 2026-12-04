@@ -388,7 +388,10 @@ export function unresolvedFiles(conflict: {
   return conflict.files.filter((file) => {
     const path = join(conflict.dir, file);
     // A conflict git's markers can't show is open while the file merge put beside it is there.
-    const marker = conflict.markers?.[file];
+    const marker =
+      conflict.markers && Object.hasOwn(conflict.markers, file)
+        ? conflict.markers[file]
+        : undefined;
     if (marker !== undefined) return lstat(join(conflict.dir, marker)) !== undefined;
     if (lstat(`${path}.upstream`)) return true;
     try {

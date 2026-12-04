@@ -250,6 +250,7 @@ function writeLink(linking: Linking, name: string, link: DesiredLink, replacing:
     const { kind, dropped } = makeLink(places, link, path, copy);
     for (const left of dropped)
       report.warnings.push(
+        // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- left.reason is a closed union the DROPPED table covers
         `${tildify(join(link.target, left.path))} links ${DROPPED[left.reason]}, so the copy in ${tildify(path)} leaves it out`,
       );
     manifest.links[name] = {

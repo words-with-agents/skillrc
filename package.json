@@ -42,7 +42,8 @@
     "typecheck": "tsrs --noEmit",
     "test": "vp test",
     "check": "vp check && pnpm typecheck && pnpm lint:words",
-    "ready": "vp fmt && pnpm build && pnpm check && pnpm test",
+    "check:doctor": "vite-doctor . --strict --max-warnings 0 --config doctor.config.json",
+    "ready": "vp fmt && pnpm build && pnpm check && pnpm check:doctor && pnpm test",
     "prepare": "vp config",
     "lint:words": "glosslint check README.md docs/content"
   },
@@ -60,6 +61,7 @@
     "tsdown": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
+    "vite-doctor": "catalog:",
     "vite-plus": "catalog:"
   },
   "engines": {

@@ -1,4 +1,5 @@
 {
+  "extends": "strict",
   "rules": {
     "vueuse/prefer-useclipboard": "warn",
     "vueuse/prefer-useevent-listener": "warn",
@@ -9,5 +10,12 @@
     "vueuse/prefer-usewindow-size": "warn",
     "vueuse/prefer-use-scroll-and-element": "warn",
     "vue/lifecycle/prefer-use-event-listener": "warn"
-  }
+  },
+  "suppressions": [
+    {
+      "ruleId": "design-system/no-unknown-classes",
+      "file": "docs/app/components/content/SkillrcHero.vue",
+      "reason": "docs-content is a hook class the docs theme styles from a stylesheet Doctor does not read"
+    }
+  ]
 }
