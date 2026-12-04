@@ -2170,6 +2170,16 @@ export function pendingGitBase(pending: PendingUpdate | undefined, hashes: Hashe
     return { path: pending.path, commit: pending.commit };
 }
 
+/** What a fetch of a vendored source builds up between opening it and applying it. */
+interface FetchRun {
+  /** Skills upstream still has whose download was refused: their copy stays as it is. */
+  heldBack: Set<string>;
+  /** Skills `skills` failed to install, with why. */
+  installFailures: Map<string, string>;
+  /** Each skill and the folder it was copied into. */
+  staged: Map<string, string>;
+}
+
 async function fetchVendored(
   source: VendoredSource,
   state: SourceState,
@@ -2231,6 +2241,11 @@ async function fetchVendored(
     return out;
   }
   let staging: string | undefined;
+  const run: FetchRun = {
+    heldBack: new Set(),
+    installFailures: new Map(),
+    staged: new Map(),
+  };
   const rememberGitDiscovery = () => {
     if (source.kind !== "git") return;
     state.gitDiscovery = gitDiscovery(source);
@@ -2262,13 +2277,12 @@ async function fetchVendored(
     const listed = source.kind === "index" ? await indexEntries(source.index) : undefined;
     ctx.signal?.throwIfAborted();
     // A mismatched archive (a deploy in flight serving an old one) holds back only its skill.
-    const heldBack = new Set<string>();
     for (const [name, digest] of mismatched) {
       const kept =
         state.skills[name] !== undefined &&
         existsSync(storePaths(ctx.storeDir, name).live) &&
         select(source, [{ name }], []).length > 0;
-      if (kept) heldBack.add(name);
+      if (kept) run.heldBack.add(name);
       out.warnings.push(
         `${source.id}: ${mismatchText(name, digest)}, so ${kept ? "it keeps its last good copy" : "it is not installed"}; the index's other skills update as usual`,
       );
@@ -2292,8 +2306,6 @@ async function fetchVendored(
       rmSync(staging, { recursive: true, force: true });
       mkdirSync(staging, { recursive: true });
     }
-    const staged = new Map<string, string>();
-    const installFailures = new Map<string, string>();
     const install = async (handle: SkillSource, names: string[], cwd: string) => {
       const installed = await installSkills(handle, {
         cwd,
@@ -2306,7 +2318,7 @@ async function fetchVendored(
         skills: names,
       });
       for (const failure of installed.failed) {
-        installFailures.set(failure.skill, failure.message);
+        run.installFailures.set(failure.skill, failure.message);
         out.warnings.push(`${source.id}: ${failure.skill}: ${failure.message}`);
       }
       return installed.installed;
@@ -2315,7 +2327,7 @@ async function fetchVendored(
     const budget = sourceBudget();
     const retainRefused = (name: string) => {
       if (!state.skills[name] || !existsSync(storePaths(ctx.storeDir, name).live)) return;
-      heldBack.add(name);
+      run.heldBack.add(name);
       out.warnings.push(`${source.id}: ${name} keeps its last good copy`);
     };
     const fanned: { skill: Found; dir: string }[] = [];
@@ -2342,12 +2354,12 @@ async function fetchVendored(
         fromHandle.map((skill) => skill.name),
         staging,
       ))
-        staged.set(target.skill, target.path);
+        run.staged.set(target.skill, target.path);
     for (const [i, { skill, dir }] of fanned.entries()) {
       const handle = await discover(dir, undefined, [], true);
       try {
         for (const target of await install(handle, [skill.name], join(staging, `fanned-${i}`)))
-          staged.set(skill.name, target.path);
+          run.staged.set(skill.name, target.path);
       } finally {
         await handle.dispose();
       }
@@ -2382,7 +2394,7 @@ async function fetchVendored(
           continue;
         }
         for (const target of await install(handle, [name], join(staging, `link-${i}`)))
-          staged.set(link.name, target.path);
+          run.staged.set(link.name, target.path);
       } finally {
         await handle.dispose();
       }
@@ -2390,23 +2402,23 @@ async function fetchVendored(
     if (source.kind === "index")
       heldBackFromIndex(source, state, ctx, out, {
         listed,
-        staged,
+        staged: run.staged,
         mismatched,
         refused,
         skipped,
-        installFailures,
-        heldBack,
+        installFailures: run.installFailures,
+        heldBack: run.heldBack,
       });
     countCopies(
-      [...staged.values()].reduce((sum, dir) => sum + listFiles(ctx.places, dir).length, 0),
+      [...run.staged.values()].reduce((sum, dir) => sum + listFiles(ctx.places, dir).length, 0),
     );
-    if (opened.root) linkedSkillMds(source, opened.root, chosen, staged, out.warnings);
+    if (opened.root) linkedSkillMds(source, opened.root, chosen, run.staged, out.warnings);
     // A copy with no install record and no base (state.json and store/base lost) that differs
     // from upstream is an earlier upstream version when it matches one, and no edit.
     const earlier = new Map<string, Hashes>();
     const recorded = new Set(Object.keys(state.skills).map(nameKey));
     for (const skill of chosen) {
-      const from = staged.get(skill.name);
+      const from = run.staged.get(skill.name);
       const live = storePaths(ctx.storeDir, skill.name).live;
       if (
         !from ||
@@ -2420,12 +2432,12 @@ async function fetchVendored(
       if (await opened.earlier(skill.path, live)) earlier.set(skill.name, seen);
     }
     ctx.signal?.throwIfAborted();
-    carryRenames(state, ctx, out, chosen, staged);
-    applyVendored(source, state, ctx, out, chosen, staged, {
+    carryRenames(state, ctx, out, chosen, run.staged);
+    applyVendored(source, state, ctx, out, chosen, run.staged, {
       rebuilt,
       firstRun,
       earlier,
-      heldBack,
+      heldBack: run.heldBack,
       commit: source.kind === "git" ? opened.version : undefined,
     });
     if (opened.root) vendoredFiles(source, state, ctx, out, opened.root, opened.version);
@@ -2612,6 +2624,18 @@ const includeModeChanges = (places: Places, files: string[], base: string, incom
     ]),
   ].sort();
 
+/** What an apply of a vendored source's update decides on the way, and the mode it runs in. */
+interface ApplyRun {
+  write: boolean;
+  /** Updates wait for approval instead of being applied. */
+  review: boolean;
+  commit: string | undefined;
+  /** Skills with local edits, with the files. */
+  edited: Map<string, string[]>;
+  /** Updates held back, by skill. */
+  pending: Map<string, SourceResult["pending"][number]>;
+}
+
 function applyVendored(
   source: VendoredSource,
   state: SourceState,
@@ -2641,14 +2665,17 @@ function applyVendored(
     reviewRemovals?: ReadonlySet<string>;
   },
 ) {
-  const write = !ctx.dryRun;
-  const edited = new Map(out.edited.map((entry) => [entry.skill, entry.files]));
-  const pending = new Map<string, SourceResult["pending"][number]>();
-  const review = source.update === "review" && !ctx.apply;
+  const run: ApplyRun = {
+    write: !ctx.dryRun,
+    review: source.update === "review" && !ctx.apply,
+    commit,
+    edited: new Map(out.edited.map((entry) => [entry.skill, entry.files])),
+    pending: new Map(),
+  };
   const installed = (hashes: Hashes, path: string | undefined) => ({
     hashes,
     path,
-    ...(source.kind === "git" ? { commit: commit ?? null } : {}),
+    ...(source.kind === "git" ? { commit: run.commit ?? null } : {}),
   });
   const hold = (
     name: string,
@@ -2669,18 +2696,18 @@ function applyVendored(
           from,
         ).length > 0
       : hasUpstream;
-    if (write && upstreamChanged) {
+    if (run.write && upstreamChanged) {
       if (from) replaceDir(ctx.places, from, paths.upstream);
       else rmSync(paths.upstream, { recursive: true, force: true });
     }
     const since = upstreamChanged ? ctx.now : (state.pending[name]?.since ?? ctx.now);
-    if (write)
+    if (run.write)
       state.pending[name] = {
         reason,
         since,
-        ...(from && commit ? { path, commit, tree: treeKey(incoming) } : {}),
+        ...(from && run.commit ? { path, commit: run.commit, tree: treeKey(incoming) } : {}),
       };
-    pending.set(name, { skill: name, reason, files });
+    run.pending.set(name, { skill: name, reason, files });
   };
   // The base first: a kill between the two leaves a copy that matches its record or the update.
   const install = (from: string, paths: ReturnType<typeof storePaths>) => {
@@ -2699,10 +2726,10 @@ function applyVendored(
       const seen = earlier.get(skill.name);
       // An earlier upstream copy is updated like any other, unless an edit came since.
       const files =
-        seen && (!write || replaceUnchanged(ctx.places, from, paths.live, seen).length === 0)
+        seen && (!run.write || replaceUnchanged(ctx.places, from, paths.live, seen).length === 0)
           ? []
           : changedFiles(incoming, hashDir(ctx.places, paths.live));
-      if (write) {
+      if (run.write) {
         replaceDir(ctx.places, from, paths.base);
         state.skills[skill.name] = installed(incoming, skill.path);
       }
@@ -2718,13 +2745,13 @@ function applyVendored(
       }
       continue;
     }
-    if ((!record || !existsSync(paths.live)) && review && !firstRun) {
+    if ((!record || !existsSync(paths.live)) && run.review && !firstRun) {
       hold(skill.name, from, "review", Object.keys(incoming), skill.path);
       continue;
     }
     out.skills.push({ name: skill.name, dir: paths.live, path: skill.path });
     if (!record || !existsSync(paths.live)) {
-      if (write) {
+      if (run.write) {
         install(from, paths);
         state.skills[skill.name] = installed(incoming, skill.path);
       }
@@ -2738,19 +2765,19 @@ function applyVendored(
       : contents;
     if (contents.length === 0) {
       if (files.length > 0) {
-        if (review) {
+        if (run.review) {
           hold(skill.name, from, "review", files, skill.path);
           continue;
         }
-        if (write) {
+        if (run.write) {
           for (const file of files) copyExecuteBits(from, paths.live, file);
           for (const file of files) copyExecuteBits(from, paths.base, file);
         }
         reportVendoredUpdate(source, out, skill, files);
       }
-      if (write) rmSync(paths.upstream, { recursive: true, force: true });
+      if (run.write) rmSync(paths.upstream, { recursive: true, force: true });
       delete state.pending[skill.name];
-      if (write) state.skills[skill.name] = installed(incoming, skill.path);
+      if (run.write) state.skills[skill.name] = installed(incoming, skill.path);
       if (rebuilt.includes(skill.name)) {
         // New to the records (a killed sync may have copied it), so hooks hear about it again.
         out.added.push(skill.name);
@@ -2760,26 +2787,26 @@ function applyVendored(
       }
       continue;
     }
-    if (edited.has(skill.name) && sameTree(hashDir(ctx.places, paths.live), incoming)) {
+    if (run.edited.has(skill.name) && sameTree(hashDir(ctx.places, paths.live), incoming)) {
       // The copy is already this update: a sync killed after it replaced the copy and before it
       // saved state.json. It is no edit; the record and the base catch up.
-      if (write) {
+      if (run.write) {
         replaceDir(ctx.places, from, paths.base);
         rmSync(paths.upstream, { recursive: true, force: true });
         state.skills[skill.name] = installed(incoming, skill.path);
         delete state.pending[skill.name];
       }
-      edited.delete(skill.name);
+      run.edited.delete(skill.name);
       out.edited = out.edited.filter((entry) => entry.skill !== skill.name);
       reportVendoredUpdate(source, out, skill, files);
       continue;
     }
-    const editedFiles = edited.get(skill.name);
-    if (review || editedFiles) {
+    const editedFiles = run.edited.get(skill.name);
+    if (run.review || editedFiles) {
       hold(skill.name, from, editedFiles ? "edited" : "review", files, skill.path);
       continue;
     }
-    if (write) {
+    if (run.write) {
       // Edits were looked for before the fetch; one saved since then is caught here.
       const publishing = join(ctx.storeDir, "publishing", skill.name);
       writeJson(join(publicationPaths(ctx.storeDir, skill.name), "paths.json"), {
@@ -2787,13 +2814,13 @@ function applyVendored(
           path: record.path ?? null,
           commit: record.commit === undefined ? state.commit : record.commit,
         },
-        [treeKey(incoming)]: { path: skill.path ?? null, commit },
+        [treeKey(incoming)]: { path: skill.path ?? null, commit: run.commit },
       });
       replaceDir(ctx.places, from, publishing);
       const late = replaceUnchanged(ctx.places, publishing, paths.live, record.hashes);
       if (late.length > 0) {
         rmSync(publishing, { recursive: true, force: true });
-        edited.set(skill.name, late);
+        run.edited.set(skill.name, late);
         out.edited.push({ skill: skill.name, files: late });
         hold(skill.name, from, "edited", files, skill.path);
         continue;
@@ -2808,7 +2835,8 @@ function applyVendored(
   }
   // A skill held back keeps the update it was already waiting on.
   for (const entry of out.pending)
-    if (heldBack.has(entry.skill) && !pending.has(entry.skill)) pending.set(entry.skill, entry);
+    if (heldBack.has(entry.skill) && !run.pending.has(entry.skill))
+      run.pending.set(entry.skill, entry);
   const kept = new Set(chosen.filter((skill) => staged.has(skill.name)).map((skill) => skill.name));
   for (const name of Object.keys(state.skills)) {
     if (kept.has(name)) continue;
@@ -2817,8 +2845,8 @@ function applyVendored(
       out.skills.push({ name, dir: paths.live, path: state.skills[name]?.path });
       continue;
     }
-    if (edited.has(name) || (review && (reviewRemovals?.has(name) ?? true))) {
-      if (edited.has(name))
+    if (run.edited.has(name) || (run.review && (reviewRemovals?.has(name) ?? true))) {
+      if (run.edited.has(name))
         out.warnings.push(
           `${source.id}: ${name} is gone upstream but has local edits, so it stays`,
         );
@@ -2831,7 +2859,7 @@ function applyVendored(
       });
       continue;
     }
-    if (write) {
+    if (run.write) {
       // Edits were looked for before the fetch; one saved since then keeps the skill.
       const late = removeUnchanged(ctx.places, paths.live, state.skills[name]!.hashes);
       if (late.length > 0) {
@@ -2854,10 +2882,10 @@ function applyVendored(
     }
     out.removed.push(name);
   }
-  out.pending = [...pending.values()].sort((a, b) => (a.skill < b.skill ? -1 : 1));
-  if (write)
+  out.pending = [...run.pending.values()].sort((a, b) => (a.skill < b.skill ? -1 : 1));
+  if (run.write)
     for (const name of Object.keys(state.pending))
-      if (!pending.has(name)) {
+      if (!run.pending.has(name)) {
         delete state.pending[name];
         rmSync(storePaths(ctx.storeDir, name).upstream, { recursive: true, force: true });
       }
