@@ -13,6 +13,7 @@ import {
   hookDefinitions,
   hookKeys,
   type HookPlan,
+  knownDefinition,
   type Ledger,
   oldMarkedItems,
   oldMarkedRemoved,
@@ -182,13 +183,12 @@ function planMarked(
   const done: HookDone[] = [];
   const plans = new Map<string, ListPlan>();
   const notes: string[] = [];
-  const { remove, hold } = oldMarkedItems(places, root, m, definitions, frozen);
-  for (const [event, indices] of remove) {
-    plans.set(event, { replace: new Map(), remove: indices, add: [] });
+  const known = knownDefinition(ledger, prefix, definitions, frozen);
+  for (const [event, remove] of oldMarkedItems(places, root, known)) {
+    plans.set(event, { replace: new Map(), remove, add: [] });
     notes.push(oldMarkedRemoved(places, file, event));
   }
   for (const key of hookKeys(owned, recorded, definitions)) {
-    if (hold.has(key)) continue;
     const [name, event] = splitLast(key);
     // A definition whose source did not sync keeps its items, and their records, as they are.
     if (frozen.has(name) && !Object.hasOwn(definitions, name)) continue;
@@ -216,7 +216,7 @@ function planMarked(
   const edits = listEdits(plans, lists);
   if (root === undefined && edits.length > 0)
     for (const [key, value] of Object.entries(seed ?? {})) edits.unshift({ path: [key], value });
-  return { edits, done, notes, held: [...hold.values()].flat() };
+  return { edits, done, notes };
 }
 
 export function markedHooks(ctx: HookCtx, agent: "gemini-cli" | "cursor", ledger: Ledger) {

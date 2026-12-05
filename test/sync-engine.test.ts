@@ -1271,48 +1271,6 @@ it.each([
     expect(readFileSync(file, "utf8")).toBe(written);
     expect(again.warnings.filter((line) => line.includes("removed"))).toEqual([]);
     expect(again.entries).toMatchObject({ added: [], updated: [], removed: [], review: [] });
-
-    const tracked = { ...old, ...slot };
-    const id = `agentHooks/${agent}/defs/${event}/0`;
-    const stateFile = join(places.state, "state.json");
-    const state = JSON.parse(readFileSync(stateFile, "utf8"));
-    state.entries[id].hash = hashValue(tracked);
-    write(stateFile, JSON.stringify(state));
-
-    const legacy = JSON.stringify({ hooks: { [event]: [tracked, user] } });
-    write(file, legacy);
-    const unavailable = join(root, "unavailable");
-    renameSync(folder, unavailable);
-    const frozen = await sync(places, engine);
-    expect(frozen.errors).toEqual([`defs: ${folder} does not exist`]);
-    expect(readFileSync(file, "utf8")).toBe(legacy);
-    expect(frozen.entries.held).toEqual([]);
-    renameSync(unavailable, folder);
-
-    const edited = { ...user, [PROGRAM]: "defs", ...slot };
-    for (const candidates of [[edited], [tracked, tracked]]) {
-      const before = JSON.stringify({ hooks: { [event]: [...candidates, user] } });
-      write(file, before);
-      const held = await sync(places, engine);
-      expect(held.errors).toEqual([]);
-      expect(readFileSync(file, "utf8")).toBe(before);
-      expect(held.entries.held).toEqual([{ id, file }]);
-      expect(held.warnings.filter((line) => line.includes("removed"))).toEqual([]);
-      expect(JSON.parse(readFileSync(stateFile, "utf8")).entries[id].hash).toBe(hashValue(tracked));
-    }
-
-    write(file, legacy);
-    const migrated = await sync(places, engine);
-    expect(migrated.errors).toEqual([]);
-    expect(JSON.parse(readFileSync(file, "utf8")).hooks[event]).toEqual(hooks);
-    expect(migrated.entries.held).toEqual([]);
-
-    write(join(folder, "hooks.json"), JSON.stringify({ hooks: {} }));
-    const pruned = await sync(places, engine);
-    expect(pruned.entries.removed).toEqual([id]);
-    expect(JSON.parse(readFileSync(file, "utf8")).hooks[event]).toEqual(
-      agent === "codex" ? [{ [`x-hook-owner:${PROGRAM}`]: "", hooks: [] }, user] : [user],
-    );
   },
 );
 

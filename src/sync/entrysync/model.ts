@@ -6,7 +6,6 @@ import {
   editConfigFile,
   type EntryDecision,
   type EntryRecord,
-  hashValue,
   isRecord,
   type KeyEdit,
   tildify,
@@ -341,73 +340,50 @@ export function ownedGroups(places: Places, root: Record<string, unknown> | unde
 }
 
 /**
- * One-time cleanup of fleetrc 0.2's bare-program markers for known, unfrozen definitions.
- * When an event has saved records, each candidate needs its own matching hash; otherwise the
- * entire definition/event is held. Without event records the old marker alone is sufficient.
+ * Upgrade cleanup: the items under each event exactly as skillrc 0.2 wrote them, before `hookMark`:
+ * `"<program>": "<definition>"` with no `hookMark` key, where the definition is one the program
+ * knows for this file (`known`: a record under the file's prefix, or a current definition) and is
+ * not frozen. A sync deletes them and writes the current items in the same edit. Nothing is read
+ * from them. Remove once every 0.2 install has synced.
  */
 export function oldMarkedItems(
   places: Places,
   root: Record<string, unknown> | undefined,
-  target: { ledger: Ledger; prefix: string; file: string },
-  definitions: Readonly<Record<string, HookEvents>>,
-  frozen: ReadonlySet<string>,
+  known: (name: string) => boolean,
 ) {
-  const remove = new Map<string, Set<number>>();
-  const hold = new Map<string, string[]>();
+  const old = new Map<string, Set<number>>();
   const hooks = root?.hooks;
-  if (!isRecord(hooks)) return { remove, hold };
-  const { ledger, prefix, file } = target;
-  const known = new Set(Object.keys(definitions));
-  const recorded = new Map<string, [string, OwnedEntry][]>();
-  for (const [id, record] of ledger.owned(prefix)) {
-    if (record.file !== file) continue;
-    const [key] = splitLast(id.slice(prefix.length));
-    known.add(splitLast(key)[0]);
-    append(recorded, key, [id, record]);
-  }
-  const mark = hookMark(places);
+  if (!isRecord(hooks)) return old;
   for (const [event, items] of Object.entries(hooks)) {
     if (!Array.isArray(items)) continue;
-    const candidates = new Map<string, number[]>();
     for (const [index, item] of items.entries()) {
       const name = isRecord(item) ? item[places.program] : undefined;
       if (
         typeof name !== "string" ||
         name === "" ||
-        Object.hasOwn(item, mark) ||
-        !known.has(name) ||
-        frozen.has(name)
+        Object.hasOwn(item, hookMark(places)) ||
+        !known(name)
       )
         continue;
-      append(candidates, name, index);
-    }
-    for (const [name, indices] of candidates) {
-      const key = `${name}/${event}`;
-      const records = recorded.get(key);
-      if (records) {
-        const remaining = new Map<string, number>();
-        for (const [, { hash }] of records) remaining.set(hash, (remaining.get(hash) ?? 0) + 1);
-        const matches = indices.every((index) => {
-          const hash = hashValue(items[index]);
-          const count = remaining.get(hash) ?? 0;
-          if (count === 0) return false;
-          remaining.set(hash, count - 1);
-          return true;
-        });
-        if (!matches) {
-          hold.set(
-            key,
-            records.map(([id]) => id),
-          );
-          continue;
-        }
-      }
-      const removed = remove.get(event) ?? new Set<number>();
-      for (const index of indices) removed.add(index);
-      remove.set(event, removed);
+      const indices = old.get(event) ?? new Set<number>();
+      old.set(event, indices.add(index));
     }
   }
-  return { remove, hold };
+  return old;
+}
+
+/** Whether `name` is a definition the program knows for a hook file and may clean up after. */
+export function knownDefinition(
+  ledger: Ledger,
+  prefix: string,
+  definitions: Readonly<Record<string, HookEvents>>,
+  frozen: ReadonlySet<string>,
+) {
+  const recorded = new Set(
+    [...recordedSlots(ledger, prefix).keys()].map((key) => splitLast(key)[0]),
+  );
+  return (name: string) =>
+    !frozen.has(name) && (Object.hasOwn(definitions, name) || recorded.has(name));
 }
 
 /** The report line for the old items `oldMarkedItems` found under `event`. */
@@ -474,8 +450,6 @@ export interface HookPlan {
   edits: KeyEdit[];
   /** The entries to settle once the edit went through. */
   done: HookDone[];
-  /** Records preserved as a group when legacy items could not be verified. */
-  held?: readonly string[];
   /** Why the file was left alone. */
   refused?: string;
   /** Lines the report gets once the edit went through. */
@@ -501,7 +475,6 @@ export function editHookFile(
     { format, create: true, dryRun: ctx.dryRun },
   );
   if (!reportEdit(ledger, file, result, last.refused)) return [];
-  for (const id of last.held ?? []) ledger.report.held.push({ id, file });
   ledger.report.warnings.push(...(last.notes ?? []));
   return last.done;
 }
