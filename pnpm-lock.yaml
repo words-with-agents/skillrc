@@ -209,8 +209,8 @@ importers:
   .:
     dependencies:
       fleethosts:
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.2.0
+        version: 0.2.0
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
@@ -6513,8 +6513,8 @@ packages:
   flatted@3.5.1:
     resolution: {integrity: sha512-qzp88St5qssOkS6hnWEvsFqE6SGoQtamMc6ghNo2s2idGn3rvHl/mdmLKQr5egZeVcqHfVCXtPoY+DP0flzPTg==}
 
-  fleethosts@0.1.0:
-    resolution: {integrity: sha512-spjlCBm4Ac2gRm1tVrIrU/cAB0KbNxkfddOUyPEPwEnlnSJz6krWKnMnR1heJxq4OOc7LElz6IFYIg1dKku9fA==}
+  fleethosts@0.2.0:
+    resolution: {integrity: sha512-O0BviZbtKKu4Qbon2knM/Jp1c4w+2qdlR2pAR8V8aodXWIjFhLlpDe20vdN5leLQjK0Lrm9l/ywv2u//u63Nug==}
     engines: {node: '>=22.20.0'}
 
   flint-chart@0.5.1:
@@ -15746,7 +15746,7 @@ snapshots:
 
   flatted@3.5.1: {}
 
-  fleethosts@0.1.0: {}
+  fleethosts@0.2.0: {}
 
   flint-chart@0.5.1(vega-lite@6.5.0(vega@6.4.0))(vega@6.4.0):
     optionalDependencies:

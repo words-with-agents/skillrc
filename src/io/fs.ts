@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { sha256 } from "fleethosts/hash";
 import { type Places, placePaths } from "fleethosts/places";
 import { errorMessage } from "./errors.ts";
 
@@ -177,11 +178,10 @@ export function copyExecuteBits(from: string, to: string, file: string, dryRun =
   return true;
 }
 
-/** node:crypto, loaded on first use: the session hook and `list --json` never hash. */
+/** node:crypto, loaded on first use: the session hook and `list --json` never hash or make temporary names. */
 const crypto = () => process.getBuiltinModule("node:crypto");
 
-export const sha256 = (data: string | Uint8Array) =>
-  crypto().createHash("sha256").update(data).digest("hex");
+export { sha256 };
 
 /** Whether `path` is `root` or inside it. */
 export const inside = (root: string, path: string) => {

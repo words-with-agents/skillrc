@@ -49,7 +49,7 @@
     "lint:words": "glosslint check README.md docs/content"
   },
   "dependencies": {
-    "fleethosts": "^0.1.0",
+    "fleethosts": "^0.2.0",
     "jsonc-parser": "catalog:",
     "skills": "catalog:",
     "smol-toml": "catalog:",
