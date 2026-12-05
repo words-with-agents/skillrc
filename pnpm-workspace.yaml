@@ -26,7 +26,7 @@ allowBuilds:
   workerd: true
 
 minimumReleaseAgeExclude:
-  - fleethosts@0.1.0
+  - fleethosts@0.1.0 || 0.2.0
   # The docs site (docs/) runs on ViteHub 0.7.0, released on 2026-12-02.
   - "vite-hub"
   - "@vite-hub/*"
