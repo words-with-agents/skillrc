@@ -55,13 +55,7 @@ import {
   nothingNew,
   treeKey,
 } from "./store.ts";
-import {
-  lookForEdits,
-  heldBackFromIndex,
-  linkedSkillMds,
-  carryRenames,
-  applyVendored,
-} from "./apply.ts";
+import { lookForEdits, heldBackFromIndex, carryRenames, applyVendored } from "./apply.ts";
 import { vendoredFiles } from "./items.ts";
 
 // Fetching a vendored source and staging what it brings.
@@ -603,7 +597,6 @@ async function fetchVendored(
     countCopies(
       [...run.staged.values()].reduce((sum, dir) => sum + listFiles(ctx.places, dir).length, 0),
     );
-    if (opened.root) linkedSkillMds(source, opened.root, chosen, run.staged, out.warnings);
     const earlier = await earlierCopies(ctx, state, opened, chosen, run.staged);
     ctx.signal?.throwIfAborted();
     carryRenames(state, ctx, out, chosen, run.staged);

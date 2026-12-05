@@ -32,6 +32,7 @@ import {
   type Found,
   discover,
   linkedFolders,
+  ownManifests,
 } from "./discover.ts";
 import { lookedAt, windowsNames, filesOnly, allGone, noSkills, fetchGitSource } from "./git.ts";
 
@@ -67,12 +68,14 @@ export async function openVendored(
       windowsNames(source, clone.refused, warnings);
       const { repo } = clone;
       let gitEmpty = false;
+      const outward = ownManifests(source, clone.dir, warnings);
       const handle = await discover(clone.dir, source.skills).catch(async (error: unknown) => {
         const empty = isDiagnostic(error, "SKILLS_NO_VALID_SKILLS");
         const missingBase = isDiagnostic(error, "SKILLS_LOCAL_PATH_NOT_FOUND");
         if (
           empty &&
           (filesOnly(source, state) ||
+            outward > 0 ||
             (source.skills && linkedFolders(source, clone.dir, [], []).length > 0))
         )
           return noSkills(clone.dir);

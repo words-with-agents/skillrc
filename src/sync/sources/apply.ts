@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Places } from "fleethosts/places";
 import {
@@ -8,7 +8,6 @@ import {
   executables,
   hashDir,
   type Hashes,
-  inside,
   isRecord,
   nameKey,
   readJsonOrNothing,
@@ -150,43 +149,6 @@ export function heldBackFromIndex(
       );
   }
   if (errors.length > 0) out.error = [out.error, ...errors].filter(Boolean).join("; ");
-}
-
-/**
- * Stores a SKILL.md that is a link as the file it points to, since Codex and Cursor skip a skill
- * whose SKILL.md is a link. `skills` copies a link that stays in the skill's folder as its file and
- * drops one that leaves it, leaving a skill without SKILL.md. A link to a file elsewhere in the
- * source is copied here; a skill whose SKILL.md leaves the source is dropped, with a warning.
- */
-export function linkedSkillMds(
-  source: VendoredSource,
-  root: string,
-  chosen: readonly Found[],
-  staged: Map<string, string>,
-  warnings: string[],
-) {
-  const realRoot = realpathSync(root);
-  for (const skill of chosen) {
-    const dir = staged.get(skill.name);
-    if (!dir || skill.path === undefined) continue;
-    const file = join(root, skill.path, "SKILL.md");
-    if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
-    let real: string | undefined;
-    try {
-      real = realpathSync(file);
-    } catch {
-      // A link to nothing leaves `real` unset, and the warning below says so.
-    }
-    if (real && inside(realRoot, real) && statSync(real).isFile()) {
-      rmSync(join(dir, "SKILL.md"), { force: true });
-      copyFileSync(real, join(dir, "SKILL.md"));
-    } else {
-      staged.delete(skill.name);
-      warnings.push(
-        `${source.id}: skipped the skill "${skill.name}": its SKILL.md links to ${real ? "a file outside the source" : "nothing"}`,
-      );
-    }
-  }
 }
 
 /**

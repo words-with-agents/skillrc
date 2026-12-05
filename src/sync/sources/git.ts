@@ -21,7 +21,7 @@ import {
 import type { CloneSource, GitSource, Source, VendoredSource } from "../plan.ts";
 import { teamGitProblem } from "../teamurl.ts";
 import type { SourceState } from "../state.ts";
-import { discover, linkedFolders, withBase } from "./discover.ts";
+import { discover, linkedFolders, ownManifests, withBase } from "./discover.ts";
 
 // Git sources: the shared fetch cache, and proof that a repository dropped its skills.
 
@@ -104,6 +104,7 @@ async function noCommittedSkills(
   root: string,
   matches: (path: string) => boolean,
 ) {
+  ownManifests(source, root, []);
   const handle = await discover(root, source.skills).catch((error: unknown) => {
     if (isDiagnostic(error, "SKILLS_NO_VALID_SKILLS")) return noSkills(root);
     if (isDiagnostic(error, "SKILLS_LOCAL_PATH_NOT_FOUND")) return undefined;

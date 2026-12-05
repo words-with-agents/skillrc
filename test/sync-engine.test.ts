@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs, {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -884,6 +885,244 @@ describe("the sync engine under another program's name", () => {
     expect(again.hooks).toEqual([]);
     expect(contents(target)).toEqual(before);
     expect(readFileSync(join(target, ".toolkit-manifest.json"), "utf8")).toBe(record);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "installs a vendored skill whose SKILL.md links to a file elsewhere in the source",
+    async () => {
+      const vendor = upstream("vendor", {
+        "docs/body.md": skillMd("demo", "shared body"),
+        "skills/demo/notes.md": "notes\n",
+      });
+      const demo = join(root, "upstream", "vendor", "skills", "demo");
+      symlinkSync(join("..", "..", "docs", "body.md"), join(demo, "SKILL.md"));
+      vendor.commit({});
+
+      const result = await sync(
+        places,
+        host(() => plan([vendored("vendor", vendor.url)])),
+      );
+
+      expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+      expect(result.skills.added).toEqual(["demo"]);
+      const stored = join(places.state, "store", "vendor", "live", "demo");
+      expect(lstatSync(join(stored, "SKILL.md")).isFile()).toBe(true);
+      expect(readFileSync(join(stored, "SKILL.md"), "utf8")).toBe(skillMd("demo", "shared body"));
+      expect(readFileSync(join(stored, "notes.md"), "utf8")).toBe("notes\n");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "installs a skill under a skills glob whose SKILL.md links to a file outside the glob's folder",
+    async () => {
+      const vendor = upstream("vendor", {
+        "docs/body.md": skillMd("demo", "shared body"),
+        "skills/demo/notes.md": "notes\n",
+        "skills/other/SKILL.md": skillMd("other", "other body"),
+      });
+      const demo = join(root, "upstream", "vendor", "skills", "demo");
+      symlinkSync(join("..", "..", "docs", "body.md"), join(demo, "SKILL.md"));
+      vendor.commit({});
+      const globbed = { ...vendored("vendor", vendor.url), skills: "skills/*" };
+
+      const first = await sync(
+        places,
+        host(() => plan([globbed])),
+      );
+
+      expect(first.ok, JSON.stringify(first.errors)).toBe(true);
+      expect(first.skills.added.toSorted()).toEqual(["demo", "other"]);
+      const stored = join(places.state, "store", "vendor", "live", "demo");
+      expect(lstatSync(join(stored, "SKILL.md")).isFile()).toBe(true);
+      expect(readFileSync(join(stored, "SKILL.md"), "utf8")).toBe(skillMd("demo", "shared body"));
+      expect(readFileSync(join(stored, "notes.md"), "utf8")).toBe("notes\n");
+
+      const again = await sync(
+        places,
+        host(() => plan([globbed])),
+      );
+
+      expect(again.skills).toMatchObject({ names: ["demo", "other"], added: [], removed: [] });
+    },
+  );
+
+  const warnings = (result: { sources: { warnings: string[] }[] }) =>
+    result.sources.flatMap((source) => source.warnings).join("\n");
+
+  /** A vendored source whose skills/demo has a SKILL.md that links to docs/body.md, and whose other files are `files`. */
+  const linkedDemo = (id: string, body: string, files: Record<string, string> = {}) => {
+    const vendor = upstream(id, {
+      "docs/body.md": body,
+      "skills/demo/notes.md": "notes\n",
+      ...files,
+    });
+    symlinkSync(
+      join("..", "..", "docs", "body.md"),
+      join(root, "upstream", id, "skills", "demo", "SKILL.md"),
+    );
+    vendor.commit({});
+    return vendor;
+  };
+
+  it.skipIf(process.platform === "win32")(
+    "reads a linked SKILL.md's name as YAML, so a second sync removes nothing",
+    async () => {
+      const vendor = linkedDemo("vendor", skillMd("demo # comment", "shared body"));
+      const globbed = { ...vendored("vendor", vendor.url), skills: "skills/*" };
+      const run = () =>
+        sync(
+          places,
+          host(() => plan([globbed])),
+        );
+
+      const first = await run();
+      const again = await run();
+
+      expect(first.skills.added).toEqual(["demo"]);
+      expect(again.skills).toMatchObject({ added: [], removed: [] });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "installs a skill beside a linked SKILL.md that has no description",
+    async () => {
+      const vendor = linkedDemo("vendor", "---\nname: demo\n---\nbody\n", {
+        "skills/other/SKILL.md": skillMd("other", "other body"),
+      });
+
+      const result = await sync(
+        places,
+        host(() => plan([vendored("vendor", vendor.url)])),
+      );
+
+      expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+      expect(result.skills.added).toEqual(["other"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "finds the same skills under skills/** whether a SKILL.md in a folder `skills` does not search is a link or a file",
+    async () => {
+      const names = async (id: string, link: boolean) => {
+        const vendor = upstream(id, {
+          "docs/body.md": skillMd("hidden", "body"),
+          "skills/visible/SKILL.md": skillMd("visible", "body"),
+          ...(link ? {} : { "skills/dist/hidden/SKILL.md": skillMd("hidden", "body") }),
+        });
+        if (link) {
+          const folder = join(root, "upstream", id, "skills", "dist", "hidden");
+          mkdirSync(folder, { recursive: true });
+          symlinkSync(join("..", "..", "..", "docs", "body.md"), join(folder, "SKILL.md"));
+          vendor.commit({});
+        }
+        const result = await sync(
+          places,
+          host(() => plan([{ ...vendored(id, vendor.url), skills: "skills/**" }])),
+        );
+        expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+        return result.skills.names.toSorted();
+      };
+
+      const linked = await names("linked", true);
+
+      expect(linked).toEqual(["visible"]);
+      expect(await names("plain", false)).toEqual(linked);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "warns about a SKILL.md that links outside the source, rather than failing for want of skills",
+    async () => {
+      write(join(root, "shared", "body.md"), skillMd("demo", "shared body"));
+      const vendor = upstream("vendor", { "skills/demo/notes.md": "notes\n" });
+      symlinkSync(
+        join(root, "shared", "body.md"),
+        join(root, "upstream", "vendor", "skills", "demo", "SKILL.md"),
+      );
+      vendor.commit({});
+
+      const result = await sync(
+        places,
+        host(() => plan([vendored("vendor", vendor.url)])),
+      );
+
+      expect(warnings(result)).toContain("skills/demo/SKILL.md links out of the source");
+      expect(JSON.stringify(result)).not.toContain("No valid skills found");
+      expect(result.skills.added).toEqual([]);
+    },
+  );
+
+  describe.skipIf(process.platform === "win32")("a folder in place, with a SKILL.md link", () => {
+    /** Skills `.agents/skills/tool` and `skills/demo`, the second with a SKILL.md that links outside `folder`. */
+    const linkedFolder = (folder: string) => {
+      write(join(root, "shared", "body.md"), skillMd("demo", "shared body"));
+      write(join(folder, ".agents", "skills", "tool", "SKILL.md"), skillMd("tool", "body"));
+      write(join(folder, "skills", "demo", "notes.md"), "notes\n");
+      symlinkSync(join(root, "shared", "body.md"), join(folder, "skills", "demo", "SKILL.md"));
+    };
+    const cloneOf = (followLinks: boolean): Source => {
+      const vendor = upstream("vendor", {
+        ".agents/skills/tool/SKILL.md": skillMd("tool", "body"),
+      });
+      const path = join(root, "working");
+      git(root, "clone", "--quiet", vendor.url, path);
+      write(join(root, "shared", "body.md"), skillMd("demo", "shared body"));
+      write(join(path, "skills", "demo", "notes.md"), "notes\n");
+      symlinkSync(join(root, "shared", "body.md"), join(path, "skills", "demo", "SKILL.md"));
+      return {
+        kind: "clone",
+        id: "vendor",
+        git: vendor.url,
+        path,
+        update: "auto",
+        origin: planFile,
+        adopt: false,
+        followLinks,
+      };
+    };
+
+    it("lists a local folder's regular skill and its linked one, and leaves the link alone", async () => {
+      const folder = join(root, "mine");
+      linkedFolder(folder);
+
+      const result = await sync(
+        places,
+        host(() => plan([{ ...local("mine", folder), skills: undefined }])),
+      );
+
+      expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+      expect(result.skills.added.toSorted()).toEqual(["demo", "tool"]);
+      expect(lstatSync(join(folder, "skills", "demo", "SKILL.md")).isSymbolicLink()).toBe(true);
+      expect(readdirSync(join(folder, "skills", "demo")).toSorted()).toEqual([
+        "SKILL.md",
+        "notes.md",
+      ]);
+    });
+
+    it("lists both skills of a clone that follows links", async () => {
+      const source = cloneOf(true);
+
+      const result = await sync(
+        places,
+        host(() => plan([source])),
+      );
+
+      expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+      expect(result.skills.added.toSorted()).toEqual(["demo", "tool"]);
+    });
+
+    it("warns about a link that leaves a clone that does not follow links", async () => {
+      const source = cloneOf(false);
+
+      const result = await sync(
+        places,
+        host(() => plan([source])),
+      );
+
+      expect(result.skills.added).toEqual(["tool"]);
+      expect(warnings(result)).toContain("skills/demo/SKILL.md links outside");
+      expect(warnings(result)).toContain('"followLinks": true');
+    });
   });
 
   it("forks a vendored skill into the personal folder, then merges an upstream change into it", async () => {

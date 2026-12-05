@@ -1,4 +1,16 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { isDiagnostic, resolveSource, type SkillSource } from "skills";
 import { git } from "fleethosts/exec";
@@ -266,14 +278,21 @@ export function escapingSkills(
   for (const skill of handle.skills) {
     if (skill.path === undefined) continue;
     const folder = join(dir, skill.path);
-    // A SKILL.md that is a link is `linkedSkillMds`'s to judge.
-    let leaves: boolean;
-    try {
-      leaves = !inside(realRoot, realpathSync(folder));
-    } catch {
-      leaves = true;
+    const leaves = (path: string) => {
+      try {
+        return !inside(realRoot, realpathSync(path));
+      } catch {
+        return true;
+      }
+    };
+    if (leaves(join(folder, "SKILL.md")) && !leaves(folder)) {
+      // `skills` 1.9 reads a SKILL.md link that leaves the source; 1.10 drops it, and `ownManifests` warns.
+      escaping.add(skill.name);
+      const text = manifestLeaves(source, relative(root, join(folder, "SKILL.md")));
+      if (!warnings.includes(text)) warnings.push(text);
+      continue;
     }
-    if (!leaves) continue;
+    if (!leaves(folder)) continue;
     escaping.add(skill.name);
     const rel = relative(root, folder).split(sep).join("/");
     warnings.push(
@@ -311,6 +330,133 @@ export async function discover(
         skipped.push(data.path);
     },
   });
+}
+
+/** The warning for a SKILL.md link that leaves the source. */
+const manifestLeaves = (source: Source, file: string) => {
+  const rel = file.split(sep).join("/");
+  return source.kind === "clone"
+    ? linksOutOfClone(source, rel)
+    : `${source.id}: ${rel} links out of the source, so its skill is not read`;
+};
+
+/** The folders `skills` does not search into. */
+const NOT_SEARCHED = new Set(["node_modules", ".git", "dist", "build", "__pycache__"]);
+
+/**
+ * Each SKILL.md under `dir` that is a file or a link to one, in the folders `skills` discovery
+ * visits, with the file it resolves to.
+ */
+function manifestsUnder(dir: string) {
+  const found: { file: string; real: string; link: boolean }[] = [];
+  const walk = (current: string, depth: number, descend: boolean) => {
+    const file = join(current, "SKILL.md");
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat) {
+      try {
+        const real = realpathSync(file);
+        if (statSync(real).isFile()) found.push({ file, real, link: stat.isSymbolicLink() });
+      } catch {
+        // A link to nothing is not a manifest.
+      }
+    }
+    if (!descend || depth >= 5) return;
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries)
+      if (entry.isDirectory())
+        walk(join(current, entry.name), depth + 1, !NOT_SEARCHED.has(entry.name));
+  };
+  walk(dir, 0, true);
+  return found;
+}
+
+/**
+ * Prepares the program's own copy of a source (a git cache, which nobody else reads) for `skills`
+ * 1.10, which discovers a SKILL.md link only when it stays inside the folder discovery starts
+ * from, the `skills` glob's base, and installs it only when it stays in its skill's folder. A link
+ * to a file elsewhere in the source becomes a copy of that file. A link that leaves the source is
+ * named in a warning, and counted in the result.
+ */
+export function ownManifests(source: Source, root: string, warnings: string[]): number {
+  const glob = source.kind === "index" ? undefined : source.skills;
+  const realRoot = realpathSync(root);
+  let outward = 0;
+  for (const { file, real, link } of manifestsUnder(join(root, glob ? globBase(glob) : ""))) {
+    if (!link) continue;
+    if (inside(realRoot, real)) {
+      rmSync(file);
+      copyFileSync(real, file);
+    } else {
+      outward++;
+      const text = manifestLeaves(source, relative(root, file));
+      if (!warnings.includes(text)) warnings.push(text);
+    }
+  }
+  return outward;
+}
+
+/** The files `skills` reads, besides SKILL.md files, to find the skills in a folder. */
+const DISCOVERY_FILES = [
+  "skills-lock.json",
+  "skills.sh.json",
+  ".claude-plugin/marketplace.json",
+  ".claude-plugin/plugin.json",
+];
+
+/**
+ * `discover` for a folder in place. A SKILL.md link that leaves the glob's base but may be
+ * followed is shown to `skills` as a file, in a skeleton that holds the folders with a SKILL.md,
+ * and the files that configure discovery; the folder itself is never changed.
+ */
+async function discoverIn(
+  source: InPlaceSource,
+  root: string,
+  skipped: string[],
+  follow: boolean,
+  warnings: string[],
+): Promise<SkillSource> {
+  const dir = globRoot(root, source.skills, follow);
+  if (!existsSync(dir)) return discover(root, source.skills, skipped, follow);
+  const realRoot = realpathSync(root);
+  const realDir = realpathSync(dir);
+  const manifests = manifestsUnder(dir).filter(({ file, link, real }) => {
+    if (!link || follow || inside(realRoot, real)) return true;
+    const text = manifestLeaves(source, relative(root, file));
+    if (!warnings.includes(text)) warnings.push(text);
+    return false;
+  });
+  if (manifests.every(({ real }) => inside(realDir, real)))
+    return discover(root, source.skills, skipped, follow);
+  if (!follow) checkDiscoveryPaths(root, dir);
+  const skeleton = mkdtempSync(join(tmpdir(), "discover-"));
+  const copy = (from: string, file: string) => {
+    const to = join(skeleton, relative(root, file));
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+  };
+  try {
+    for (const { file, real } of manifests) copy(real, file);
+    for (const name of DISCOVERY_FILES)
+      if (statSync(join(dir, name), { throwIfNoEntry: false })?.isFile())
+        copy(join(dir, name), join(dir, name));
+    const handle = await discover(skeleton, source.skills, skipped, true);
+    for (const [i, path] of skipped.entries()) skipped[i] = join(root, relative(skeleton, path));
+    return {
+      ...handle,
+      dispose: async () => {
+        await handle.dispose();
+        rmSync(skeleton, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    rmSync(skeleton, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** Folders discovery does not look in: as in the `skills` package. */
@@ -464,7 +610,7 @@ export async function discoverInPlace(
   const follow = source.kind === "local" || source.followLinks;
   let handle: SkillSource | undefined;
   try {
-    handle = await discover(root, source.skills, skipped, follow);
+    handle = await discoverIn(source, root, skipped, follow, warnings);
   } catch (error) {
     const why: string[] = [];
     if (
