@@ -340,20 +340,50 @@ export function ownedGroups(places: Places, root: Record<string, unknown> | unde
 }
 
 /**
- * Upgrade cleanup: the items under each event keyed by the bare program name, `"<program>": …`,
- * the mark skillrc 0.2 wrote before `hookMark`. A sync deletes them and writes the current items
- * in the same edit. Nothing is read from them. Remove once every 0.2 install has synced.
+ * Upgrade cleanup: the items under each event exactly as skillrc 0.2 wrote them, before `hookMark`:
+ * `"<program>": "<definition>"` with no `hookMark` key, where the definition is one the program
+ * knows for this file (`known`: a record under the file's prefix, or a current definition) and is
+ * not frozen. A sync deletes them and writes the current items in the same edit. Nothing is read
+ * from them. Remove once every 0.2 install has synced.
  */
-export function oldMarkedItems(places: Places, root: Record<string, unknown> | undefined) {
-  const old = new Map<string, number[]>();
+export function oldMarkedItems(
+  places: Places,
+  root: Record<string, unknown> | undefined,
+  known: (name: string) => boolean,
+) {
+  const old = new Map<string, Set<number>>();
   const hooks = root?.hooks;
   if (!isRecord(hooks)) return old;
   for (const [event, items] of Object.entries(hooks)) {
     if (!Array.isArray(items)) continue;
-    for (const [index, item] of items.entries())
-      if (isRecord(item) && Object.hasOwn(item, places.program)) append(old, event, index);
+    for (const [index, item] of items.entries()) {
+      const name = isRecord(item) ? item[places.program] : undefined;
+      if (
+        typeof name !== "string" ||
+        name === "" ||
+        Object.hasOwn(item, hookMark(places)) ||
+        !known(name)
+      )
+        continue;
+      const indices = old.get(event) ?? new Set<number>();
+      old.set(event, indices.add(index));
+    }
   }
   return old;
+}
+
+/** Whether `name` is a definition the program knows for a hook file and may clean up after. */
+export function knownDefinition(
+  ledger: Ledger,
+  prefix: string,
+  definitions: Readonly<Record<string, HookEvents>>,
+  frozen: ReadonlySet<string>,
+) {
+  const recorded = new Set(
+    [...recordedSlots(ledger, prefix).keys()].map((key) => splitLast(key)[0]),
+  );
+  return (name: string) =>
+    !frozen.has(name) && (Object.hasOwn(definitions, name) || recorded.has(name));
 }
 
 /** The report line for the old items `oldMarkedItems` found under `event`. */

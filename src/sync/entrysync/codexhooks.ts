@@ -1,6 +1,7 @@
 // Codex's hooks: matcher groups in `$CODEX_HOME/hooks.json`, each marked with its definition's
 // name (definitions/hooks.ts). Codex keys each hook's approval by its place in the file, so no
 // group moves; a group written new or changed waits for approval in /hooks.
+import { type Places } from "fleethosts/places";
 import {
   decideEntry,
   dict,
@@ -28,6 +29,7 @@ import {
   type Ledger,
   editHookFile,
   type HookPlan,
+  knownDefinition,
   oldMarkedItems,
   oldMarkedRemoved,
   type OwnedGroup,
@@ -137,9 +139,13 @@ function hookEdits(before: Record<string, unknown>, after: Record<string, unknow
  * `root` with each group `oldMarkedItems` finds turned into an empty placeholder, which codexHooksWith
  * fills with a new group or drops, so no other group moves; and the report line for each event.
  */
-function withoutOldGroups(ctx: HookCtx, file: string, root: Record<string, unknown> | undefined) {
-  const { places } = ctx;
-  const old = oldMarkedItems(places, root);
+function withoutOldGroups(
+  places: Places,
+  file: string,
+  root: Record<string, unknown> | undefined,
+  known: (name: string) => boolean,
+) {
+  const old = oldMarkedItems(places, root, known);
   if (old.size === 0 || !isRecord(root?.hooks)) return { root, notes: [] };
   const hooks = dict<unknown>(Object.entries(root.hooks));
   for (const [event, indices] of old) {
@@ -164,7 +170,8 @@ function planCodex(
 ): HookPlan {
   const { places } = ctx;
   const frozen = ctx.defs.frozenHooks.codex;
-  const { root, notes } = withoutOldGroups(ctx, file, current);
+  const known = knownDefinition(ledger, PREFIX, definitions, frozen);
+  const { root, notes } = withoutOldGroups(places, file, current, known);
   const owned = ownedGroups(places, root);
   const recorded = recordedSlots(ledger, PREFIX);
   const done: HookDone[] = [];

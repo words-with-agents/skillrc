@@ -13,6 +13,7 @@ import {
   hookDefinitions,
   hookKeys,
   type HookPlan,
+  knownDefinition,
   type Ledger,
   oldMarkedItems,
   oldMarkedRemoved,
@@ -26,7 +27,7 @@ import {
 /** What a sync does to one event's list: items replaced by index, removed, and added at the end. */
 interface ListPlan {
   replace: Map<number, unknown>;
-  remove: number[];
+  remove: Set<number>;
   add: { before: number; value: unknown }[];
 }
 
@@ -98,7 +99,7 @@ function planMarkedKey(
     );
     return;
   }
-  const plan: ListPlan = plans.get(event) ?? { replace: new Map(), remove: [], add: [] };
+  const plan: ListPlan = plans.get(event) ?? { replace: new Map(), remove: new Set(), add: [] };
   plans.set(event, plan);
   const order = [
     ...new Set([...Array(Math.max(want.length, records.length)).keys(), ...slots.keys()]),
@@ -126,7 +127,7 @@ function planMarkedKey(
           value: decision.value,
         });
       else plan.replace.set(index, decision.value);
-    else if (decision.action === "prune" && index !== undefined) plan.remove.push(index);
+    else if (decision.action === "prune" && index !== undefined) plan.remove.add(index);
   }
 }
 
@@ -140,16 +141,17 @@ function listEdits(
     const path = ["hooks", event];
     const length = (Object.hasOwn(lists, event) ? lists[event]?.length : undefined) ?? 0;
     // An event the program empties goes.
-    if (length > 0 && remove.length === length && add.length === 0) {
+    if (length > 0 && remove.size === length && add.length === 0) {
       edits.push({ path });
       continue;
     }
     for (const [item, value] of replace) edits.push({ path, item, value });
-    for (const item of remove.sort((a, b) => b - a)) edits.push({ path, item });
+    const removed = [...remove].sort((a, b) => b - a);
+    for (const item of removed) edits.push({ path, item });
     add
       .sort((left, right) => left.before - right.before)
       .forEach(({ before, value }, index) => {
-        const item = before - remove.filter((removed) => removed < before).length + index;
+        const item = before - removed.filter((gone) => gone < before).length + index;
         edits.push({ path, item, value, insert: true });
       });
   }
@@ -181,7 +183,8 @@ function planMarked(
   const done: HookDone[] = [];
   const plans = new Map<string, ListPlan>();
   const notes: string[] = [];
-  for (const [event, remove] of oldMarkedItems(places, root)) {
+  const known = knownDefinition(ledger, prefix, definitions, frozen);
+  for (const [event, remove] of oldMarkedItems(places, root, known)) {
     plans.set(event, { replace: new Map(), remove, add: [] });
     notes.push(oldMarkedRemoved(places, file, event));
   }
