@@ -28,7 +28,6 @@ export function places(): Places {
       program: "fleetrc",
       state: join(root, "state"),
       config: join(root, "config"),
-      legacyHookMark: "fleetrc",
     });
   }
   return shared;

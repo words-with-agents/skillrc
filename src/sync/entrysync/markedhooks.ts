@@ -3,17 +3,8 @@
 // writes under `hooks.<event>` carries `"<program>": "<source>"` and is added, changed or removed
 // alone; every other item, and every other byte of the file, stays as it was.
 import { type Places } from "fleethosts/places";
-import {
-  decideEntry,
-  dict,
-  hashValue,
-  isRecord,
-  type KeyEdit,
-  sameValue,
-  tildify,
-} from "../../io/index.ts";
+import { decideEntry, dict, isRecord, type KeyEdit, sameValue, tildify } from "../../io/index.ts";
 import { type HookDefAgent, type HookEvents } from "../../definitions/index.ts";
-import { type OwnedEntry } from "../state.ts";
 import {
   editHookFile,
   type HookCtx,
@@ -39,38 +30,16 @@ interface ListPlan {
 /** The key that keeps a marked hook's slot, `<program>Slot`. */
 const hookSlot = (places: Places) => `${places.program}Slot`;
 
-function hookSlots(
-  places: Places,
-  list: readonly unknown[],
-  indices: readonly number[],
-  records: readonly (OwnedEntry | undefined)[],
-) {
+/** The slot of each marked item, or undefined when an item has none or two share one. */
+function hookSlots(places: Places, list: readonly unknown[], indices: readonly number[]) {
   const slots = new Map<number, number>();
-  // Entries without a slot: written before slots (2026-11-22) by the first releases of the program built on this, and matched by hash.
-  const legacy: number[] = [];
   for (const index of indices) {
     const item = list[index];
     const slot = isRecord(item) ? item[hookSlot(places)] : undefined;
-    if (typeof slot === "number" && Number.isSafeInteger(slot) && slot >= 0) {
-      if (slots.has(slot)) return undefined;
-      slots.set(slot, index);
-    } else legacy.push(index);
-  }
-  const unmatched = legacy.filter((index) => {
-    const hash = hashValue(list[index]);
-    const slot = records.findIndex((record, slot) => record?.hash === hash && !slots.has(slot));
-    if (slot < 0) return true;
+    if (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0 || slots.has(slot))
+      return undefined;
     slots.set(slot, index);
-    return false;
-  });
-  const remaining = records.flatMap((record, slot) => (record && !slots.has(slot) ? [slot] : []));
-  if (unmatched.length > 0 && remaining.length > 0 && remaining.length !== unmatched.length)
-    return undefined;
-  let free = 0;
-  unmatched.forEach((index, ordinal) => {
-    while (slots.has(free)) free++;
-    slots.set(remaining[ordinal] ?? free, index);
-  });
+  }
   return slots;
 }
 
@@ -117,7 +86,7 @@ function planMarkedKey(
 ) {
   const entryId = (slot: number) => `${prefix}${key}/${slot}`;
   const records = Array.from({ length: count }, (_, slot) => ledger.record(entryId(slot), file));
-  const slots = hookSlots(places, list, have, records);
+  const slots = hookSlots(places, list, have);
   if (!slots) {
     for (const [slot, record] of records.entries())
       if (record) ledger.report.held.push({ id: entryId(slot), file });

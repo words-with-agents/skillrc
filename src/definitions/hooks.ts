@@ -570,10 +570,7 @@ export function grokHookFiles(
  * `sequential` and `hooks`), Cursor in a script (validators/hooksConfig.js checks known fields
  * only).
  */
-// `legacyHookMark` stays: hook entries that the first releases of the program built on this wrote
-// (from 2026-11-22) into users' agent files carry that key, and dropping it would orphan them.
-export const hookMark = (places: Places) =>
-  places.legacyHookMark ?? `x-hook-owner:${places.program}`;
+export const hookMark = (places: Places) => `x-hook-owner:${places.program}`;
 
 /** Where a group the program owns sits in Codex's hooks.json. */
 export interface CodexSlot {

@@ -190,13 +190,7 @@ export async function checkForks(
       }
     }
     const known = forks[name];
-    if (
-      known &&
-      known.base === fork.base &&
-      known.upstream === head.commit &&
-      known.tree.startsWith(FORK_TREE_VERSION)
-    )
-      continue;
+    if (known && known.base === fork.base && known.upstream === head.commit) continue;
     let files: string[] = [];
     let tree = FORK_TREE_VERSION;
     // Without a base, nothing is known to be in common, so every upstream file counts as changed.

@@ -35,7 +35,7 @@ describe("state.json", () => {
     expect("constructor" in loaded.sources).toBe(false);
   });
 
-  it("keeps records whose path has no known base out of the sync, and saves them aside", () => {
+  it("reads only the records whose path has a known base", () => {
     const at = places();
     const link = {
       source: "s",
@@ -53,23 +53,19 @@ describe("state.json", () => {
         skills: {},
         links: { "profile/AGENTS.md": link, [known]: link },
         entries: { "mcp/docs": entry("profile/config.toml"), "mcp/here": entry(known) },
+        otherMcpEntries: {
+          "profile/config.toml": { "mcp/docs": entry("profile/config.toml") },
+          [known]: { "mcp/here": entry(known), "mcp/docs": entry("profile/config.toml") },
+        },
       }),
     ) as State;
     saveState(at, state);
 
-    const warnings: string[] = [];
-    const loaded = loadState(at, { warnings });
+    const loaded = loadState(at);
     expect(Object.keys(loaded.links ?? {})).toEqual([known]);
     expect(Object.keys(loaded.entries ?? {})).toEqual(["mcp/here"]);
-    expect(loaded.unresolvedOwnership).toEqual({
-      links: { "profile/AGENTS.md": { ...link, link: "symlink" } },
-      entries: { "mcp/docs": entry("profile/config.toml") },
-    });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("unresolvedOwnership");
-
-    saveState(at, loaded);
-    expect(loadState(at).unresolvedOwnership).toEqual(loaded.unresolvedOwnership);
+    expect(loaded.otherMcpEntries).toEqual({ [known]: { "mcp/here": entry(known) } });
+    expect(loaded).not.toHaveProperty("unresolvedOwnership");
   });
 
   it("copies a state file it cannot read to the backup folder only when asked to", () => {
