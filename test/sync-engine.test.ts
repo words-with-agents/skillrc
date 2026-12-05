@@ -1263,7 +1263,7 @@ it.each([
     const hooks = JSON.parse(readFileSync(file, "utf8")).hooks[event];
     expect(hooks).toEqual(agent === "codex" ? [now, user] : [user, now]);
     expect(report.warnings.filter((line) => line.includes("removed"))).toEqual([
-      `~/.${agent}/hooks.json: removed the hooks.${event} entries keyed "${PROGRAM}", which an older ${PROGRAM} wrote`,
+      `${join("~", `.${agent}`, "hooks.json")}: removed the hooks.${event} entries keyed "${PROGRAM}", which an older ${PROGRAM} wrote`,
     ]);
   },
 );
