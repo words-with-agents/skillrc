@@ -60,16 +60,16 @@ jobs:
       - name: Test on Node 22.20
         run: node_modules/.bin/vp test
 
-  # The suite on macOS and Windows too, with Node 22 and 24, after a push to main.
+  # The suite on Windows and macOS too, with Node 22 and 24. Pull requests run Windows, where main
+  # broke after green PRs; macOS waits for main, as the org's free plan runs 5 macOS jobs at a time.
   platforms:
-    if: github.event_name != 'pull_request'
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
         node: [22, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
