@@ -422,6 +422,15 @@ function linkEntry(run: LinkRun, entry: Desired) {
   }
 }
 
+/** The nearest existing folder above `path`, when it is a file instead. */
+function fileAbove(path: string): string | undefined {
+  for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
+    const stat = statSync(dir, { throwIfNoEntry: false });
+    if (stat) return stat.isDirectory() ? undefined : dir;
+  }
+  return undefined;
+}
+
 /** Removes the links the program made that no item wants now. */
 function removeStale(run: LinkRun) {
   const { places, report, records, desired, next } = run;
@@ -442,7 +451,15 @@ function removeStale(run: LinkRun) {
       next[path] = recorded;
       continue;
     }
-    if (!stat) continue;
+    if (!stat) {
+      // Windows answers ENOENT, not ENOTDIR, under a file, so look for that file.
+      const file = fileAbove(path);
+      if (file) {
+        report.errors.push(`${tildify(path)}: ${tildify(file)} is a file, not a folder`);
+        next[path] = recorded;
+      }
+      continue;
+    }
     try {
       const ours =
         recorded.link === "symlink"
