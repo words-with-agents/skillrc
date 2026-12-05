@@ -666,8 +666,11 @@ export function tempOwner(): string {
   return owner;
 }
 
-/** The temporary file `writeJson` writes `path` through. */
-function jsonTemp(path: string, pid = process.pid): string {
+/**
+ * The temporary file `writeJson` writes `path` through.
+ * @internal Exported for the tests, which name a stale write's file as `writeJson` would.
+ */
+export function jsonTemp(path: string, pid = process.pid): string {
   return `${path}.${tempOwner()}.${pid}.${crypto().randomBytes(6).toString("hex")}.tmp`;
 }
 
