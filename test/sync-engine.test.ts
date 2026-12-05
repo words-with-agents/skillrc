@@ -1203,6 +1203,71 @@ it("keeps surviving Codex hook groups unchanged when their source is unavailable
   expect(readFileSync(file, "utf8")).toBe(edited);
 });
 
+it.each([
+  {
+    agent: "codex",
+    event: "SessionStart",
+    item: { hooks: [{ type: "command", command: "echo new" }] },
+    cell: (file: string) => ({ style: "file" as const, file: () => file }),
+    slot: {},
+  },
+  {
+    agent: "gemini-cli",
+    event: "SessionStart",
+    item: { hooks: [{ type: "command", command: "echo new" }] },
+    cell: (file: string) => ({
+      style: "entries" as const,
+      file: () => file,
+      format: "json" as const,
+    }),
+    slot: { [`${PROGRAM}Slot`]: 0 },
+  },
+  {
+    agent: "cursor",
+    event: "sessionStart",
+    item: { command: "echo new" },
+    cell: (file: string) => ({
+      style: "entries" as const,
+      file: () => file,
+      format: "json" as const,
+    }),
+    slot: { [`${PROGRAM}Slot`]: 0 },
+  },
+])(
+  "replaces $agent hook entries keyed by the bare program name",
+  async ({ agent, event, item, cell, slot }) => {
+    const folder = join(root, "definitions");
+    const file = join(home, `.${agent}`, "hooks.json");
+    const user =
+      agent === "cursor"
+        ? { command: "echo user" }
+        : { hooks: [{ type: "command", command: "echo user" }] };
+    const old =
+      agent === "cursor"
+        ? { [PROGRAM]: "defs", command: "echo old" }
+        : { [PROGRAM]: "defs", hooks: [{ type: "command", command: "echo old" }] };
+    write(join(folder, "hooks.json"), JSON.stringify({ hooks: { [event]: [item] } }));
+    write(file, JSON.stringify({ hooks: { [event]: [old, user] } }));
+    const current = plan([
+      { ...local("defs", folder), files: { agentHooks: { [agent]: "hooks.json" } } },
+    ]);
+    current.root.agents = [agent];
+    const engine: SyncHost = {
+      ...host(() => current),
+      targets: async () => [{ dir: target, agents: [agent] }],
+      kinds: { [agent]: { home: () => dirname(file), agentHooks: cell(file) } },
+    };
+    const report = await sync(places, engine);
+    expect(report.errors).toEqual([]);
+    const now = { [`x-hook-owner:${PROGRAM}`]: "defs", ...item, ...slot };
+    const hooks = JSON.parse(readFileSync(file, "utf8")).hooks[event];
+    expect(hooks).toEqual(agent === "codex" ? [now, user] : [user, now]);
+    expect(report.warnings.filter((line) => line.includes("removed"))).toEqual([
+      `~/.${agent}/hooks.json: removed the hooks.${event} entries keyed "${PROGRAM}", which an older ${PROGRAM} wrote`,
+    ]);
+  },
+);
+
 it("does not write a Claude plugin unless the host enables it", async () => {
   const folder = join(root, "definitions");
   const claudeHome = join(home, ".claude");

@@ -1,5 +1,5 @@
 import { chmodSync, copyFileSync, mkdirSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, parse } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { type Places, placePaths } from "fleethosts/places";
 import {
   dict,
@@ -225,27 +225,54 @@ function readOwnership(raw: Record<string, unknown>): Required<Ownership> {
   };
 }
 
-const keepWhere = <T>(parsed: Record<string, T>, keep: (key: string, value: T) => boolean) => {
+/**
+ * The records of `parsed` whose path has a known base, each under its path resolved, so
+ * `/a/./b` and `/a/b` are one destination; where two meet, `combine` keeps one.
+ */
+function resolvedRecords<T>(
+  parsed: Record<string, T>,
+  combine: (older: T, canonical: T) => T = (_older, canonical) => canonical,
+) {
   const kept = dict<T>();
-  for (const [key, value] of Object.entries(parsed)) if (keep(key, value)) kept[key] = value;
+  for (const [path, record] of Object.entries(parsed)) {
+    if (!hasKnownBase(path)) continue;
+    const file = resolve(path);
+    const previous = kept[file];
+    kept[file] =
+      previous === undefined
+        ? record
+        : path === file
+          ? combine(previous, record)
+          : combine(record, previous);
+  }
   return kept;
-};
+}
+
+/** The entries whose file has a known base, each with its file resolved. */
+function resolvedEntries(entries: Record<string, OwnedEntry>) {
+  const kept = dict<OwnedEntry>();
+  for (const [id, entry] of Object.entries(entries))
+    if (hasKnownBase(entry.file)) kept[id] = { ...entry, file: resolve(entry.file) };
+  return kept;
+}
 
 /** The ownership records state.json holds, without those whose path has no known base. */
 function loadOwnership(raw: Record<string, unknown>): Ownership {
   const owned = readOwnership(raw);
   const grouped = (groups: Record<string, Record<string, OwnedEntry>>) => {
-    const kept = dict<Record<string, OwnedEntry>>();
-    for (const [path, entries] of Object.entries(groups)) {
-      if (!hasKnownBase(path)) continue;
-      const known = keepWhere(entries, (_id, entry) => hasKnownBase(entry.file));
-      if (Object.keys(known).length) kept[path] = known;
-    }
+    const kept = resolvedRecords(
+      Object.fromEntries(
+        Object.entries(groups).map(([path, entries]) => [path, resolvedEntries(entries)]),
+      ),
+      (older, canonical) => Object.assign(dict<OwnedEntry>(), older, canonical),
+    );
+    for (const [path, entries] of Object.entries(kept))
+      if (!Object.keys(entries).length) delete kept[path];
     return kept;
   };
   const active: Required<Ownership> = {
-    links: keepWhere(owned.links, (path) => hasKnownBase(path)),
-    entries: keepWhere(owned.entries, (_id, entry) => hasKnownBase(entry.file)),
+    links: resolvedRecords(owned.links),
+    entries: resolvedEntries(owned.entries),
     otherMcpEntries: grouped(owned.otherMcpEntries),
     otherHookEntries: grouped(owned.otherHookEntries),
   };
@@ -396,17 +423,21 @@ function pendingUpdate(record: unknown): PendingUpdate | undefined {
   };
 }
 
+/** The prefix of the tree hash a fork record holds; a record without it is computed again. */
+export const FORK_TREE_VERSION = "v2:";
+
 function forkRecord(record: unknown): ForkState | undefined {
   if (!isRecord(record)) return undefined;
   const upstream = text(record.upstream);
-  if (!upstream) return undefined;
+  const tree = text(record.tree);
+  if (!upstream || !tree?.startsWith(FORK_TREE_VERSION)) return undefined;
   const files = Array.isArray(record.files)
     ? record.files.filter((file): file is string => typeof file === "string")
     : [];
   return {
     ...strings(record, "base"),
     upstream,
-    tree: text(record.tree) ?? "",
+    tree,
     files,
   };
 }

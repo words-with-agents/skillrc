@@ -590,7 +590,7 @@ export interface CodexHooks {
 }
 
 /** A slot the program has given up: no hooks, so Codex runs nothing there, and later groups stay put. */
-const placeholder = (mark: string) => ({ [mark]: "", hooks: [] });
+export const placeholder = (mark: string) => ({ [mark]: "", hooks: [] });
 
 const isPlaceholder = (mark: string, group: unknown) =>
   isRecord(group) &&

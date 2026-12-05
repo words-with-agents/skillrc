@@ -302,7 +302,8 @@ export const changedWhileWriting = (places: Places, path: string) =>
   `${tildify(path)} changed while ${places.program} was writing it; ${places.program} will try again on the next sync`;
 
 // What the JSON hook files of Codex, Gemini CLI and Cursor share: the program's groups or items
-// carry `"<program>": "<definition>"`, and each id ends in the nth slot of its definition's event.
+// carry `"x-hook-owner:<program>": "<definition>"` (`hookMark`), and each id ends in the nth slot
+// of its definition's event.
 
 /** Appends to the list under `key`. */
 export function append<K, V>(map: Map<K, V[]>, key: K, value: V) {
@@ -337,6 +338,27 @@ export function ownedGroups(places: Places, root: Record<string, unknown> | unde
   }
   return owned;
 }
+
+/**
+ * Upgrade cleanup: the items under each event keyed by the bare program name, `"<program>": …`,
+ * the mark skillrc 0.2 wrote before `hookMark`. A sync deletes them and writes the current items
+ * in the same edit. Nothing is read from them. Remove once every 0.2 install has synced.
+ */
+export function oldMarkedItems(places: Places, root: Record<string, unknown> | undefined) {
+  const old = new Map<string, number[]>();
+  const hooks = root?.hooks;
+  if (!isRecord(hooks)) return old;
+  for (const [event, items] of Object.entries(hooks)) {
+    if (!Array.isArray(items)) continue;
+    for (const [index, item] of items.entries())
+      if (isRecord(item) && Object.hasOwn(item, places.program)) append(old, event, index);
+  }
+  return old;
+}
+
+/** The report line for the old items `oldMarkedItems` found under `event`. */
+export const oldMarkedRemoved = (places: Places, file: string, event: string) =>
+  `${tildify(file)}: removed the hooks.${event} entries keyed "${places.program}", which an older ${places.program} wrote`;
 
 /** How many slots each `<definition>/<event>` has records for. */
 export function recordedSlots(ledger: Ledger, prefix: string) {
@@ -400,6 +422,8 @@ export interface HookPlan {
   done: HookDone[];
   /** Why the file was left alone. */
   refused?: string;
+  /** Lines the report gets once the edit went through. */
+  notes?: string[];
 }
 
 /** Edits a JSON hooks file by `plan`; the entries to settle, none when the file was not edited. */
@@ -420,5 +444,7 @@ export function editHookFile(
     },
     { format, create: true, dryRun: ctx.dryRun },
   );
-  return reportEdit(ledger, file, result, last.refused) ? last.done : [];
+  if (!reportEdit(ledger, file, result, last.refused)) return [];
+  ledger.report.warnings.push(...(last.notes ?? []));
+  return last.done;
 }

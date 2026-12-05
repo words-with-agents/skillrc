@@ -13,9 +13,11 @@ import {
 import {
   codexHooksWith,
   type HookEvents,
+  hookMark,
   HookFileError,
   type HookItem,
 } from "../../definitions/index.ts";
+import { placeholder } from "../../definitions/hooks.ts";
 import { type OwnedEntry } from "../state.ts";
 import {
   append,
@@ -26,6 +28,8 @@ import {
   type Ledger,
   editHookFile,
   type HookPlan,
+  oldMarkedItems,
+  oldMarkedRemoved,
   type OwnedGroup,
   ownedGroups,
   recordedSlots,
@@ -129,15 +133,38 @@ function hookEdits(before: Record<string, unknown>, after: Record<string, unknow
   return edits;
 }
 
+/**
+ * `root` with each group `oldMarkedItems` finds turned into an empty placeholder, which codexHooksWith
+ * fills with a new group or drops, so no other group moves; and the report line for each event.
+ */
+function withoutOldGroups(ctx: HookCtx, file: string, root: Record<string, unknown> | undefined) {
+  const { places } = ctx;
+  const old = oldMarkedItems(places, root);
+  if (old.size === 0 || !isRecord(root?.hooks)) return { root, notes: [] };
+  const hooks = dict<unknown>(Object.entries(root.hooks));
+  for (const [event, indices] of old) {
+    const list = hooks[event];
+    if (!Array.isArray(list)) continue;
+    const groups = [...list];
+    for (const index of indices) groups[index] = placeholder(hookMark(places));
+    hooks[event] = groups;
+  }
+  return {
+    root: { ...root, hooks },
+    notes: [...old.keys()].map((event) => oldMarkedRemoved(places, file, event)),
+  };
+}
+
 function planCodex(
   ctx: HookCtx,
   ledger: Ledger,
   file: string,
   definitions: Readonly<Record<string, HookEvents>>,
-  root: Record<string, unknown> | undefined,
+  current: Record<string, unknown> | undefined,
 ): HookPlan {
   const { places } = ctx;
   const frozen = ctx.defs.frozenHooks.codex;
+  const { root, notes } = withoutOldGroups(ctx, file, current);
   const owned = ownedGroups(places, root);
   const recorded = recordedSlots(ledger, PREFIX);
   const done: HookDone[] = [];
@@ -183,10 +210,10 @@ function planCodex(
     if (!(error instanceof HookFileError)) throw error;
     return { edits: [], done, refused: `${tildify(file)}: ${error.message}` };
   }
-  if (!next.changed) return { edits: [], done };
-  const before = isRecord(root?.hooks) ? root.hooks : {};
+  if (!next.changed && notes.length === 0) return { edits: [], done };
+  const before = isRecord(current?.hooks) ? current.hooks : {};
   const after = isRecord(next.file.hooks) ? next.file.hooks : {};
-  return { edits: hookEdits(before, after), done };
+  return { edits: hookEdits(before, after), done, notes };
 }
 
 export function codexHooks(ctx: HookCtx, ledger: Ledger) {

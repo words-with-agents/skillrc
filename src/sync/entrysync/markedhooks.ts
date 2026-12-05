@@ -1,7 +1,8 @@
 // Hooks the program merges into a JSON file the agent shares with the user: Gemini CLI's matcher
 // groups in ~/.gemini/settings.json and Cursor's scripts in ~/.cursor/hooks.json. Each item it
-// writes under `hooks.<event>` carries `"<program>": "<source>"` and is added, changed or removed
-// alone; every other item, and every other byte of the file, stays as it was.
+// writes under `hooks.<event>` carries `"x-hook-owner:<program>": "<source>"` (`hookMark`) and
+// `"<program>Slot": <n>`, and is added, changed or removed alone; every other item, and every
+// other byte of the file, stays as it was.
 import { type Places } from "fleethosts/places";
 import { decideEntry, dict, isRecord, type KeyEdit, sameValue, tildify } from "../../io/index.ts";
 import { type HookDefAgent, type HookEvents } from "../../definitions/index.ts";
@@ -13,6 +14,8 @@ import {
   hookKeys,
   type HookPlan,
   type Ledger,
+  oldMarkedItems,
+  oldMarkedRemoved,
   ownedGroups,
   recordedSlots,
   splitLast,
@@ -177,6 +180,11 @@ function planMarked(
   const recorded = recordedSlots(ledger, prefix);
   const done: HookDone[] = [];
   const plans = new Map<string, ListPlan>();
+  const notes: string[] = [];
+  for (const [event, remove] of oldMarkedItems(places, root)) {
+    plans.set(event, { replace: new Map(), remove, add: [] });
+    notes.push(oldMarkedRemoved(places, file, event));
+  }
   for (const key of hookKeys(owned, recorded, definitions)) {
     const [name, event] = splitLast(key);
     // A definition whose source did not sync keeps its items, and their records, as they are.
@@ -205,7 +213,7 @@ function planMarked(
   const edits = listEdits(plans, lists);
   if (root === undefined && edits.length > 0)
     for (const [key, value] of Object.entries(seed ?? {})) edits.unshift({ path: [key], value });
-  return { edits, done };
+  return { edits, done, notes };
 }
 
 export function markedHooks(ctx: HookCtx, agent: "gemini-cli" | "cursor", ledger: Ledger) {
