@@ -180,8 +180,8 @@ catalogs:
       specifier: ^0.3.25
       version: 0.3.25
     skills:
-      specifier: 1.9.0
-      version: 1.9.0
+      specifier: 1.10.1
+      version: 1.10.1
     smol-toml:
       specifier: 1.9.1
       version: 1.9.1
@@ -216,7 +216,7 @@ importers:
         version: 3.3.1
       skills:
         specifier: 'catalog:'
-        version: 1.9.0
+        version: 1.10.1
       smol-toml:
         specifier: 'catalog:'
         version: 1.9.1
@@ -8204,8 +8204,8 @@ packages:
     peerDependencies:
       vue: ^3.5.43
 
-  skills@1.9.0:
-    resolution: {integrity: sha512-8p27fa6SnpDLrGIpqbhNIHg8+uukR2lg/0qDoKPk85pU3/zyXiU67tEjvXHLrzybBefIAWpWZ2Oc+enlvSSVqg==}
+  skills@1.10.1:
+    resolution: {integrity: sha512-1MeCSbmkj2h67upAOckv0Wvo22hjnghhJGp7NeBWkmWe0+1Pmmat5apbNd+RfmzpJZHMyD00Ztk+YojglGS6bQ==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -18322,7 +18322,7 @@ snapshots:
       ufo: 1.6.4
       vue: 3.5.47(typescript@7.0.2)
 
-  skills@1.9.0:
+  skills@1.10.1:
     dependencies:
       nostics: 1.4.0
       tar: 7.5.24

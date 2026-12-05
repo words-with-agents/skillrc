@@ -31,6 +31,7 @@ import {
   SKILLS_OPTIONS,
   type Found,
   discover,
+  leavingLinks,
   linkedFolders,
 } from "./discover.ts";
 import { lookedAt, windowsNames, filesOnly, allGone, noSkills, fetchGitSource } from "./git.ts";
@@ -67,6 +68,7 @@ export async function openVendored(
       windowsNames(source, clone.refused, warnings);
       const { repo } = clone;
       let gitEmpty = false;
+      warnings.push(...leavingLinks(source, clone.dir));
       const handle = await discover(clone.dir, source.skills).catch(async (error: unknown) => {
         const empty = isDiagnostic(error, "SKILLS_NO_VALID_SKILLS");
         const missingBase = isDiagnostic(error, "SKILLS_LOCAL_PATH_NOT_FOUND");
@@ -117,6 +119,7 @@ export async function openVendored(
             : {}),
         },
       );
+      warnings.push(...leavingLinks(source, pkg.dir));
       return {
         handle: await discover(pkg.dir, source.skills).catch((error: unknown): SkillSource => {
           if (!filesOnly(source, state) || !isDiagnostic(error, "SKILLS_NO_VALID_SKILLS"))

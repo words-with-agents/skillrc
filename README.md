@@ -65,6 +65,10 @@ const report = await sync(places, host, { dryRun: true });
 
 The library writes only when its caller asks.
 
+### SKILL.md links
+
+`skills` 1.10 finds no skill behind a `SKILL.md`, `skills.sh.json` or `.claude-plugin/*.json` that is a link leading out of the folder it searches (the base of the source's `skills` glob, or the source itself). Version 1.9 followed those links. The sync reports each one in a warning that names the file and the skill, and a git source that would lose its installed skills this way is an error that keeps them. To fix it, make the file a regular file, or link the whole skill folder.
+
 ## Redistributing
 
 `skillrc/sync` bundles the [`skills`](https://www.npmjs.com/package/skills) package and the code it bundles with it. When you redistribute a standalone build that bundles `skillrc/sync`, include the package's `dist/third-party` directory alongside the resulting bundle. It holds the licenses and notices for the vendored code.

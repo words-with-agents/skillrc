@@ -266,7 +266,6 @@ export function escapingSkills(
   for (const skill of handle.skills) {
     if (skill.path === undefined) continue;
     const folder = join(dir, skill.path);
-    // A SKILL.md that is a link is `linkedSkillMds`'s to judge.
     let leaves: boolean;
     try {
       leaves = !inside(realRoot, realpathSync(folder));
@@ -315,6 +314,46 @@ export async function discover(
 
 /** Folders discovery does not look in: as in the `skills` package. */
 const SKIP_DIRS = new Set([".git", "node_modules"]);
+
+/**
+ * A warning for each SKILL.md, skills.sh.json and `.claude-plugin/*.json` under the `skills`
+ * glob's base that is a link leading out of it. `skills` 1.10 drops the skills behind such a link
+ * without a word. Folder links are not followed, and nothing is written.
+ */
+export function leavingLinks(source: Source, root: string): string[] {
+  const base = join(root, source.kind === "index" || !source.skills ? "" : globBase(source.skills));
+  if (!existsSync(base)) return [];
+  const realBase = realpathSync(base);
+  const warnings: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) walk(path);
+        continue;
+      }
+      const read =
+        entry.name === "SKILL.md" ||
+        entry.name === "skills.sh.json" ||
+        (basename(dir) === ".claude-plugin" && entry.name.endsWith(".json"));
+      if (!read || !entry.isSymbolicLink()) continue;
+      let real: string;
+      try {
+        real = realpathSync(path);
+      } catch {
+        continue; // A link to nothing: nothing to read through it.
+      }
+      if (inside(realBase, real)) continue;
+      const name =
+        entry.name === "SKILL.md" && statSync(real).isFile() ? lenientName(real) : undefined;
+      warnings.push(
+        `${source.id}: ${relative(root, path).split(sep).join("/")} links out of ${relative(root, base).split(sep).join("/") || "the source"}, so skills 1.10 does not read ${name ? `the skill "${name}"` : "it or what it lists"}; make it a regular file, or link the whole folder`,
+      );
+    }
+  };
+  walk(base);
+  return warnings;
+}
 
 export interface LinkedFolder extends Found {
   path: string;
@@ -460,6 +499,7 @@ export async function discoverInPlace(
   warnings: string[],
 ): Promise<SkillEntry[]> {
   const skipped: string[] = [];
+  warnings.push(...leavingLinks(source, root));
   // A working clone's links stay inside it unless the root manifest says to follow them.
   const follow = source.kind === "local" || source.followLinks;
   let handle: SkillSource | undefined;

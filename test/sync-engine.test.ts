@@ -886,6 +886,103 @@ describe("the sync engine under another program's name", () => {
     expect(readFileSync(join(target, ".toolkit-manifest.json"), "utf8")).toBe(record);
   });
 
+  describe.skipIf(process.platform === "win32")("links `skills` 1.10 does not read", () => {
+    const warnings = (result: { sources: { warnings: string[] }[] }) =>
+      result.sources.flatMap((source) => source.warnings).join("\n");
+    const fix = "make it a regular file, or link the whole folder";
+
+    it("warns about a SKILL.md of a local folder that links out of the glob's folder", async () => {
+      const folder = join(root, "mine");
+      write(join(root, "shared", "body.md"), skillMd("demo", "shared body"));
+      write(join(folder, "skills", "other", "SKILL.md"), skillMd("other", "body"));
+      write(join(folder, "skills", "demo", "notes.md"), "notes\n");
+      symlinkSync(
+        join("..", "..", "..", "shared", "body.md"),
+        join(folder, "skills", "demo", "SKILL.md"),
+      );
+
+      const result = await sync(
+        places,
+        host(() => plan([local("mine", folder)])),
+      );
+
+      expect(result.skills.added).toEqual(["other"]);
+      expect(warnings(result)).toContain(
+        `mine: skills/demo/SKILL.md links out of skills, so skills 1.10 does not read the skill "demo"; ${fix}`,
+      );
+    });
+
+    it("warns about a git source's SKILL.md link out of the glob's folder, and keeps its installed copies", async () => {
+      const vendor = upstream("vendor", {
+        "docs/body.md": skillMd("demo", "shared body"),
+        "skills/demo/SKILL.md": skillMd("demo", "shared body"),
+      });
+      const globbed = { ...vendored("vendor", vendor.url), skills: "skills/*" };
+      const run = () =>
+        sync(
+          places,
+          host(() => plan([globbed])),
+        );
+      expect((await run()).skills.added).toEqual(["demo"]);
+
+      // The skill moves to a folder where its SKILL.md is a link to a file outside skills/.
+      const work = join(root, "upstream", "vendor");
+      rmSync(join(work, "skills", "demo"), { recursive: true });
+      mkdirSync(join(work, "skills", "renamed"), { recursive: true });
+      symlinkSync(join("..", "..", "docs", "body.md"), join(work, "skills", "renamed", "SKILL.md"));
+      vendor.commit({});
+      const result = await run();
+
+      expect(warnings(result)).toContain(
+        `vendor: skills/renamed/SKILL.md links out of skills, so skills 1.10 does not read the skill "demo"; ${fix}`,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.skills.removed).toEqual([]);
+      expect(existsSync(join(target, "demo", "SKILL.md"))).toBe(true);
+    });
+
+    it("warns about a skills.sh.json that links out of the source", async () => {
+      const folder = join(root, "mine");
+      write(join(root, "cfg", "skills.sh.json"), JSON.stringify({ paths: ["./deep"] }));
+      write(join(folder, "deep", "x", "SKILL.md"), skillMd("x", "body"));
+      write(join(folder, "skills", "top", "SKILL.md"), skillMd("top", "body"));
+      symlinkSync(join("..", "cfg", "skills.sh.json"), join(folder, "skills.sh.json"));
+
+      const result = await sync(
+        places,
+        host(() => plan([{ ...local("mine", folder), skills: undefined }])),
+      );
+
+      expect(warnings(result)).toContain(
+        `mine: skills.sh.json links out of the source, so skills 1.10 does not read it or what it lists; ${fix}`,
+      );
+    });
+
+    it("still reports a SKILL.md that links outside its skill's folder but inside the glob's", async () => {
+      const vendor = upstream("vendor", {
+        "skills/shared/body.md": skillMd("demo", "shared body"),
+        "skills/other/SKILL.md": skillMd("other", "body"),
+        "skills/demo/notes.md": "notes\n",
+      });
+      symlinkSync(
+        join("..", "shared", "body.md"),
+        join(root, "upstream", "vendor", "skills", "demo", "SKILL.md"),
+      );
+      vendor.commit({});
+
+      const result = await sync(
+        places,
+        host(() => plan([{ ...vendored("vendor", vendor.url), skills: "skills/*" }])),
+      );
+
+      expect(result.skills.added).toEqual(["other"]);
+      expect(warnings(result)).toMatch(
+        /vendor: demo: Failed to install .*SKILL\.md is a symlink to/s,
+      );
+      expect(warnings(result)).not.toContain(fix);
+    });
+  });
+
   it("forks a vendored skill into the personal folder, then merges an upstream change into it", async () => {
     const vendor = upstream("vendor", {
       "skills/tool/SKILL.md": skillMd("tool", "one", "two", "three", "four", "five"),
