@@ -60,9 +60,8 @@ jobs:
       - name: Test on Node 22.20
         run: node_modules/.bin/vp test
 
-  # The suite on macOS and Windows too, with Node 22 and 24, after a push to main.
+  # The suite on macOS and Windows too, with Node 22 and 24, before a merge as well as after it.
   platforms:
-    if: github.event_name != 'pull_request'
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
