@@ -2,9 +2,9 @@
 // temporary files a write leaves behind go only when no live process may still finish them.
 import { spawn } from "node:child_process";
 import { existsSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { tempOwner } from "../src/io/fs.ts";
+import { jsonTemp, tempOwner } from "../src/io/fs.ts";
 import { loadState, saveState, type State, sweepJsonTemps } from "../src/sync/index.ts";
 import { places, scratch } from "./places.ts";
 
@@ -99,11 +99,14 @@ describe("temporary files of state.json on a HOME other machines share", () => {
       utimesSync(path, at, at);
       return path;
     };
-    const mineDead = file(`state.json.${tempOwner()}.${gone.pid}.0123456789ab.tmp`);
-    const mineRunning = file(`state.json.${tempOwner()}.${process.ppid}.0123456789ab.tmp`);
+    // Named by `jsonTemp`, as `writeJson` names the file it writes through.
+    const named = (path: string, pid: number, owner = tempOwner()) =>
+      basename(jsonTemp(path, pid)).replace(`.${tempOwner()}.`, `.${owner}.`);
+    const mineDead = file(named(state, gone.pid!));
+    const mineRunning = file(named(state, process.ppid));
     // Another machine's write in progress: its pid means nothing here.
-    const otherHost = file(`state.json.laptop.${gone.pid}.0123456789ab.tmp`);
-    const otherHostOld = file(`last-run.json.laptop.${gone.pid}.0123456789ab.tmp`, 2);
+    const otherHost = file(named(state, gone.pid!, "laptop"));
+    const otherHostOld = file(named(join(dir, "last-run.json"), gone.pid!, "laptop"), 2);
     // Written by an older fleetrc, which named no host.
     const unknown = file(`state.json.${gone.pid}.0123456789ab.tmp`);
     const unknownOld = file(`state.json.${gone.pid}.tmp`, 2);
