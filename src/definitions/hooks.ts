@@ -570,7 +570,8 @@ export function grokHookFiles(
  * `sequential` and `hooks`), Cursor in a script (validators/hooksConfig.js checks known fields
  * only).
  */
-export const hookMark = (places: Places) => `x-hook-owner:${places.program}`;
+export const hookMark = (places: Places) =>
+  places.legacyHookMark ?? `x-hook-owner:${places.program}`;
 
 /** Where a group the program owns sits in Codex's hooks.json. */
 export interface CodexSlot {
@@ -590,7 +591,7 @@ export interface CodexHooks {
 }
 
 /** A slot the program has given up: no hooks, so Codex runs nothing there, and later groups stay put. */
-export const placeholder = (mark: string) => ({ [mark]: "", hooks: [] });
+const placeholder = (mark: string) => ({ [mark]: "", hooks: [] });
 
 const isPlaceholder = (mark: string, group: unknown) =>
   isRecord(group) &&

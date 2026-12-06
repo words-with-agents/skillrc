@@ -1,7 +1,6 @@
 // Codex's hooks: matcher groups in `$CODEX_HOME/hooks.json`, each marked with its definition's
 // name (definitions/hooks.ts). Codex keys each hook's approval by its place in the file, so no
 // group moves; a group written new or changed waits for approval in /hooks.
-import { type Places } from "fleethosts/places";
 import {
   decideEntry,
   dict,
@@ -14,11 +13,9 @@ import {
 import {
   codexHooksWith,
   type HookEvents,
-  hookMark,
   HookFileError,
   type HookItem,
 } from "../../definitions/index.ts";
-import { placeholder } from "../../definitions/hooks.ts";
 import { type OwnedEntry } from "../state.ts";
 import {
   append,
@@ -29,9 +26,6 @@ import {
   type Ledger,
   editHookFile,
   type HookPlan,
-  knownDefinition,
-  oldMarkedItems,
-  oldMarkedRemoved,
   type OwnedGroup,
   ownedGroups,
   recordedSlots,
@@ -135,32 +129,6 @@ function hookEdits(before: Record<string, unknown>, after: Record<string, unknow
   return edits;
 }
 
-/**
- * `root` with each group `oldMarkedItems` finds turned into an empty placeholder, which codexHooksWith
- * fills with a new group or drops, so no other group moves; and the report line for each event.
- */
-function withoutOldGroups(
-  places: Places,
-  file: string,
-  root: Record<string, unknown> | undefined,
-  known: (name: string) => boolean,
-) {
-  const old = oldMarkedItems(places, root, known);
-  if (old.size === 0 || !isRecord(root?.hooks)) return { root, notes: [] };
-  const hooks = dict<unknown>(Object.entries(root.hooks));
-  for (const [event, indices] of old) {
-    const list = hooks[event];
-    if (!Array.isArray(list)) continue;
-    const groups = [...list];
-    for (const index of indices) groups[index] = placeholder(hookMark(places));
-    hooks[event] = groups;
-  }
-  return {
-    root: { ...root, hooks },
-    notes: [...old.keys()].map((event) => oldMarkedRemoved(places, file, event)),
-  };
-}
-
 function planCodex(
   ctx: HookCtx,
   ledger: Ledger,
@@ -170,9 +138,7 @@ function planCodex(
 ): HookPlan {
   const { places } = ctx;
   const frozen = ctx.defs.frozenHooks.codex;
-  const known = knownDefinition(ledger, PREFIX, definitions, frozen);
-  const { root, notes } = withoutOldGroups(places, file, current, known);
-  const owned = ownedGroups(places, root);
+  const owned = ownedGroups(places, current);
   const recorded = recordedSlots(ledger, PREFIX);
   const done: HookDone[] = [];
   const desired = dict<HookEvents>();
@@ -212,15 +178,15 @@ function planCodex(
   }
   let next;
   try {
-    next = codexHooksWith(places, root, desired, ordinals);
+    next = codexHooksWith(places, current, desired, ordinals);
   } catch (error) {
     if (!(error instanceof HookFileError)) throw error;
     return { edits: [], done, refused: `${tildify(file)}: ${error.message}` };
   }
-  if (!next.changed && notes.length === 0) return { edits: [], done };
+  if (!next.changed) return { edits: [], done };
   const before = isRecord(current?.hooks) ? current.hooks : {};
   const after = isRecord(next.file.hooks) ? next.file.hooks : {};
-  return { edits: hookEdits(before, after), done, notes };
+  return { edits: hookEdits(before, after), done };
 }
 
 export function codexHooks(ctx: HookCtx, ledger: Ledger) {

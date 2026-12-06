@@ -14,8 +14,8 @@ const CORE = [
   { dist: ["sync.mjs", "sync.d.mts"], src: "src/sync" },
 ];
 
-/** Names that belong to fleetrc, the program, its old name, and loadsheet, where this code came from. */
-const PROGRAM_NAMES = /fleetrc|skillfleet|loadsheet/i;
+/** Names that belong to fleetrc, the program, and loadsheet, where this code came from. */
+const PROGRAM_NAMES = /fleetrc|loadsheet/i;
 
 /** Relative specifiers a file imports or re-exports, statically or with `import()`. */
 function relativeImports(text: string): string[] {

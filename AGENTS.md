@@ -10,6 +10,7 @@ skillrc is the library that writes coding agents' config and syncs skills, hooks
 - `jsonc-parser`, `smol-toml` and `tar` stay external runtime dependencies. `skills` and what it bundles (`nostics`, `yaml`) are vendored into `dist/vendor`, with their notices in `dist/third-party`. `skills` has no fetch option, so `tsdown.config.ts` binds the vendored copy's `fetch` to `src/sync/skills-fetch.ts`, which a sync scopes to one source with `withSkillsFetch`.
 - The library writes only when its caller asks. A dry run writes nothing and fails where the run would.
 - `docs/` is a separate Nuxt app with its own style. The root lint and format skip it; its build and Vite Doctor check it.
+- **No backwards compatibility.** When a format, flag, name or behaviour changes, delete the old one in the same change: no alias, fallback, migration, redirect or deprecation period, and no comment, test or doc about what it used to be. Code that reads the user's installed framework version or another tool's current format is not compatibility code.
 
 ## Easy to break
 

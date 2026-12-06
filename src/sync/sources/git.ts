@@ -133,12 +133,7 @@ export async function allGone(
 ) {
   if (state.commit === undefined || repo === undefined) return false;
   const installed = Object.values(state.skills);
-  if (
-    state.gitDiscovery === undefined
-      ? installed.length === 0
-      : state.gitDiscovery !== gitDiscovery(source)
-  )
-    return false;
+  if (state.gitDiscovery !== gitDiscovery(source)) return false;
   if (
     state.gitEmpty &&
     commit === state.commit &&
@@ -151,26 +146,12 @@ export async function allGone(
     : () => true;
   const tree = await gitTreePaths(repo, commit);
   if (!tree || (missingBase && (!source.skills || tree.has(globBase(source.skills))))) return false;
-  const prior = new Map<string, Awaited<ReturnType<typeof gitTreePaths>>>();
   const manifests: string[] = [];
   for (const record of installed) {
     if (record.path === undefined || !matches(record.path)) return false;
     const manifest = posix.join(record.path, "SKILL.md");
     if (tree.has(manifest) || ancestorHasMode(tree, manifest, "160000")) return false;
     manifests.push(manifest);
-    if (state.gitDiscovery === undefined) {
-      const at = record.commit === undefined ? state.commit : record.commit;
-      if (at === null) return false;
-      if (!prior.has(at)) prior.set(at, await gitTreePaths(repo, at));
-      const earlier = prior.get(at);
-      if (!earlier) return false;
-      if (
-        !earlier.has(manifest) &&
-        (!ancestorHasMode(earlier, manifest, "120000") ||
-          !(await withGitTree(repo, at, (root) => hasInTreeManifest(root, manifest))))
-      )
-        return false;
-    }
   }
   const hasManifest = [...tree.keys()].some((file) => nameKey(posix.basename(file)) === "skill.md");
   if (!hasManifest) return true;
