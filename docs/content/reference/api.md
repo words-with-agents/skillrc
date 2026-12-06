@@ -284,7 +284,7 @@ Checks a hook file in `agent`'s own format and returns its events. Throws `HookF
 | `claudePluginFiles(places, definitions)` | The files of the Claude Code plugin `~/.claude/skills/<program>/`, by path. Empty when there are no definitions. |
 | `codexHooksWith(places, current, desired)` | `{ file, changed, slots, review }`: Codex's `hooks.json` with your groups set, no other group moved |
 | `grokHookFiles(places, definitions)` | One file per definition, by name in `~/.grok/hooks/` |
-| `hookMark(places)` | The key that marks a group or script as yours: `x-hook-owner:<program>` |
+| `hookMark(places)` | The key that marks a group or script as yours: `<program>`. Throws for a program named after a field of a hook group or Cursor script |
 
 `definitions` maps each definition's name to its `HookEvents`.
 

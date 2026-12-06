@@ -34,9 +34,9 @@ it("isolates npm caches by registry path and ignores unscoped entries", async ()
   const root = mkdtempSync(join(tmpdir(), "fleetrc-npm-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const cache = join(root, "cache");
-  const legacy = join(cache, "pkg@1.0.0");
-  mkdirSync(legacy, { recursive: true });
-  writeFileSync(join(legacy, "value.txt"), "legacy");
+  const unscoped = join(cache, "pkg@1.0.0");
+  mkdirSync(unscoped, { recursive: true });
+  writeFileSync(join(unscoped, "value.txt"), "unscoped");
 
   const base = "https://registry.example";
   const firstRegistry = registry(root, base, "first");

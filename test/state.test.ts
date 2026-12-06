@@ -146,7 +146,7 @@ describe("temporary files of state.json on a HOME other machines share", () => {
     // Another machine's write in progress: its pid means nothing here.
     const otherHost = file(named(state, gone.pid!, "laptop"));
     const otherHostOld = file(named(join(dir, "last-run.json"), gone.pid!, "laptop"), 2);
-    // Written by an older fleetrc, which named no host.
+    // A temp file whose name carries no writer: only its age decides.
     const unknown = file(`state.json.${gone.pid}.0123456789ab.tmp`);
     const unknownOld = file(`state.json.${gone.pid}.tmp`, 2);
     const unrelated = file("notes.json.tmp", 2);

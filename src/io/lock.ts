@@ -28,6 +28,7 @@ export const LOCK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
  */
 const START_SLACK_MS = 10_000;
 
+/** A lock's holder as `lockText` wrote it; a file it did not write reads as pid 0 with only `at`. */
 export interface LockHolder {
   pid: number;
   /** The command that holds it: `sync`, or one that changes state.json, such as `merge`. */
@@ -76,15 +77,20 @@ export function readLock(file: string): { text: string; holder: LockHolder } | u
   } catch {
     // Not JSON: an empty file, or a half-written one, which the pid 0 holder below stands for.
   }
-  if (isRecord(raw) && typeof raw.pid === "number")
+  if (
+    isRecord(raw) &&
+    typeof raw.pid === "number" &&
+    typeof raw.started === "number" &&
+    typeof raw.host === "string"
+  )
     return {
       text,
       holder: {
         pid: raw.pid,
         command: optionalString(raw, "command"),
-        started: optionalNumber(raw, "started"),
+        started: raw.started,
         at: optionalNumber(raw, "at") ?? mtime,
-        host: optionalString(raw, "host"),
+        host: raw.host,
         boot: optionalString(raw, "boot"),
         ns: optionalString(raw, "ns"),
         uptime: optionalNumber(raw, "uptime"),
@@ -93,7 +99,7 @@ export function readLock(file: string): { text: string; holder: LockHolder } | u
     };
   return {
     text,
-    holder: { pid: typeof raw === "number" ? raw : 0, at: mtime, ...(text ? {} : { empty: true }) },
+    holder: { pid: 0, at: mtime, ...(text ? {} : { empty: true }) },
   };
 }
 
@@ -126,7 +132,7 @@ function elsewhere(holder: LockHolder, here: Whereabouts): string | undefined {
  * namespace, so a lock taken elsewhere (two containers or two machines sharing HOME) is held until
  * it is too old.
  */
-function staleBecause(places: Places, holder: LockHolder): string | undefined {
+function staleBecause(holder: LockHolder): string | undefined {
   if (holder.empty && Math.abs(Date.now() - holder.at) < EMPTY_GRACE_MS) return undefined;
   const here = whereabouts();
   const { pid } = holder;
@@ -153,10 +159,6 @@ function staleBecause(places: Places, holder: LockHolder): string | undefined {
   } catch (error) {
     if (!isErrno(error, "EPERM")) return `its sync (pid ${pid}) is gone`;
   }
-  // Every lock since 0.0.1 says when its holder started; an older one can't tell a live sync from
-  // another program, and none was ever released.
-  if (holder.started === undefined && holder.ticks === undefined)
-    return `an older ${places.program} wrote it`;
   if (holder.ticks !== undefined && sameBoot) {
     const ticks = processStartTicks(pid);
     if (ticks !== undefined && ticks !== holder.ticks) return `pid ${pid} is now another program`;
@@ -212,7 +214,7 @@ export function takeLock(
   mine: string,
   options: LockOptions = {},
 ): string | undefined {
-  const judge = options.staleBecause ?? ((holder: LockHolder) => staleBecause(places, holder));
+  const judge = options.staleBecause ?? staleBecause;
   const step = options.step ?? (() => {});
   let note: string | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -315,5 +317,5 @@ export function create(file: string, text: string, link = true): boolean {
 /** Whether a live sync, or a command that changes state.json, holds the sync lock now. */
 export function syncRunning(places: Places): boolean {
   const lock = readLock(placePaths(places).lock());
-  return lock !== undefined && staleBecause(places, lock.holder) === undefined;
+  return lock !== undefined && staleBecause(lock.holder) === undefined;
 }

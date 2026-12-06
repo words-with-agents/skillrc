@@ -10,7 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { create, type LockHolder, LockHeldError, lockText, takeLock } from "../src/io/lock.ts";
@@ -36,7 +36,12 @@ describe("the lock's process-start identity", () => {
         const file = join(dir, "sync.lock");
         writeFileSync(
           file,
-          JSON.stringify({ pid: holder.pid, started: started! - 3_600_000, at: Date.now() }),
+          JSON.stringify({
+            pid: holder.pid,
+            started: started! - 3_600_000,
+            at: Date.now(),
+            host: hostname(),
+          }),
         );
         const mine = JSON.stringify({ pid: process.pid, started: Date.now(), at: Date.now() });
         expect(() => takeLock(places(), file, mine)).toThrow(LockHeldError);
@@ -60,7 +65,12 @@ describe("the lock's process-start identity", () => {
         const file = join(dir, "sync.lock");
         writeFileSync(
           file,
-          JSON.stringify({ pid: holder.pid, started, at: Date.now() - 3 * 86_400_000 }),
+          JSON.stringify({
+            pid: holder.pid,
+            started,
+            at: Date.now() - 3 * 86_400_000,
+            host: hostname(),
+          }),
         );
         const mine = JSON.stringify({ pid: process.pid, started: Date.now(), at: Date.now() });
         expect(() => takeLock(places(), file, mine)).toThrow(LockHeldError);
@@ -125,6 +135,7 @@ describe("R7-3. a sync lock taken on another machine or in another container", (
       file,
       JSON.stringify({
         pid: elsewherePid,
+        started: Date.now() - 3 * 3_600_000,
         at: Date.now() - 3 * 3_600_000,
         host: "laptop",
         boot: "b",
@@ -132,6 +143,12 @@ describe("R7-3. a sync lock taken on another machine or in another container", (
       }),
     );
     expect(takeLock(places(), file, mine())).toContain("on laptop took it more than two hours ago");
+  });
+
+  it("is broken when its holder names no host or start, as lockText always writes both", () => {
+    const file = lockFile();
+    writeFileSync(file, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+    expect(takeLock(places(), file, mine())).toContain("it names no running sync");
   });
 
   it.runIf(process.platform === "linux")(
@@ -156,7 +173,8 @@ describe("R7-3. a sync lock taken on another machine or in another container", (
 
 describe("CX4. stale lock takeover admits one sync", () => {
   /** Lock texts for fake syncs; pid 1 left the stale lock and is gone. */
-  const holder = (pid: number) => JSON.stringify({ pid, started: 1, at: Date.now() });
+  const holder = (pid: number) =>
+    JSON.stringify({ pid, started: 1, at: Date.now(), host: hostname() });
   const staleBecause = (lock: LockHolder) => (lock.pid === 1 ? "its sync is gone" : undefined);
   let dir: string;
   afterEach(() => rmSync(dir, { recursive: true, force: true }));

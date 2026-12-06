@@ -302,7 +302,7 @@ export const changedWhileWriting = (places: Places, path: string) =>
   `${tildify(path)} changed while ${places.program} was writing it; ${places.program} will try again on the next sync`;
 
 // What the JSON hook files of Codex, Gemini CLI and Cursor share: the program's groups or items
-// carry `"x-hook-owner:<program>": "<definition>"` (`hookMark`), and each id ends in the nth slot
+// carry `"<program>": "<definition>"` (`hookMark`), and each id ends in the nth slot
 // of its definition's event.
 
 /** Appends to the list under `key`. */
@@ -338,57 +338,6 @@ export function ownedGroups(places: Places, root: Record<string, unknown> | unde
   }
   return owned;
 }
-
-/**
- * Upgrade cleanup: the items under each event exactly as skillrc 0.2 wrote them, before `hookMark`:
- * `"<program>": "<definition>"` with no `hookMark` key, where the definition is one the program
- * knows for this file (`known`: a record under the file's prefix, or a current definition) and is
- * not frozen. A sync deletes them and writes the current items in the same edit. Nothing is read
- * from them. Remove once every 0.2 install has synced.
- */
-export function oldMarkedItems(
-  places: Places,
-  root: Record<string, unknown> | undefined,
-  known: (name: string) => boolean,
-) {
-  const old = new Map<string, Set<number>>();
-  const hooks = root?.hooks;
-  if (!isRecord(hooks)) return old;
-  for (const [event, items] of Object.entries(hooks)) {
-    if (!Array.isArray(items)) continue;
-    for (const [index, item] of items.entries()) {
-      const name = isRecord(item) ? item[places.program] : undefined;
-      if (
-        typeof name !== "string" ||
-        name === "" ||
-        Object.hasOwn(item, hookMark(places)) ||
-        !known(name)
-      )
-        continue;
-      const indices = old.get(event) ?? new Set<number>();
-      old.set(event, indices.add(index));
-    }
-  }
-  return old;
-}
-
-/** Whether `name` is a definition the program knows for a hook file and may clean up after. */
-export function knownDefinition(
-  ledger: Ledger,
-  prefix: string,
-  definitions: Readonly<Record<string, HookEvents>>,
-  frozen: ReadonlySet<string>,
-) {
-  const recorded = new Set(
-    [...recordedSlots(ledger, prefix).keys()].map((key) => splitLast(key)[0]),
-  );
-  return (name: string) =>
-    !frozen.has(name) && (Object.hasOwn(definitions, name) || recorded.has(name));
-}
-
-/** The report line for the old items `oldMarkedItems` found under `event`. */
-export const oldMarkedRemoved = (places: Places, file: string, event: string) =>
-  `${tildify(file)}: removed the hooks.${event} entries keyed "${places.program}", which an older ${places.program} wrote`;
 
 /** How many slots each `<definition>/<event>` has records for. */
 export function recordedSlots(ledger: Ledger, prefix: string) {
@@ -452,8 +401,6 @@ export interface HookPlan {
   done: HookDone[];
   /** Why the file was left alone. */
   refused?: string;
-  /** Lines the report gets once the edit went through. */
-  notes?: string[];
 }
 
 /** Edits a JSON hooks file by `plan`; the entries to settle, none when the file was not edited. */
@@ -475,6 +422,5 @@ export function editHookFile(
     { format, create: true, dryRun: ctx.dryRun },
   );
   if (!reportEdit(ledger, file, result, last.refused)) return [];
-  ledger.report.warnings.push(...(last.notes ?? []));
   return last.done;
 }

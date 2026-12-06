@@ -106,7 +106,7 @@ interface ForkHead {
  * looked, so a sync says so once; `status` says it until the fork is merged. A fork of a git
  * source in the manifest reads the commit that source synced to, and keeps what was found before
  * when that source did not update this run. A full online sync also checks standalone Git forks
- * with known Git provenance. Legacy forks with ambiguous origins are not fetched automatically.
+ * with known Git provenance. A fork with no known Git origin is not fetched automatically.
  */
 export async function checkForks(
   places: Places,

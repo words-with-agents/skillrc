@@ -102,13 +102,13 @@ const INDEX_FILE = /\/\.well-known\/(?:agent-skills|skills)\/index\.json$/;
 
 /**
  * The copy limits for an index source's downloads, which `skills` makes itself: `SKILL_LIMITS` for
- * each skill and `SOURCE_LIMITS` for all of them. A legacy index lists each skill's files, so a
+ * each skill and `SOURCE_LIMITS` for all of them. A v0.1 index lists each skill's files, so a
  * skill that lists too many or too deep is refused before any is fetched; an archive is measured
  * unpacked. A refused skill's name goes into `skipped`, with why.
  */
 function indexBudget(places: Places): FetchBudget & { skipped: Map<string, string> } {
   const skipped = new Map<string, string>();
-  /** Archive URLs, and the folder URLs a legacy index's files sit under, to skill names. */
+  /** Archive URLs, and the folder URLs a v0.1 index's files sit under, to skill names. */
   const archives = new Map<string, string>();
   const folders = new Map<string, string>();
   const total = { files: 0, bytes: 0 };

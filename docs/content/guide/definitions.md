@@ -147,12 +147,12 @@ A sync writes each agent's hooks its own way, and marks what it wrote so it neve
 | Agent | Written to |
 | --- | --- |
 | `claude-code` | A plugin folder, `~/.claude/skills/<program>/`, with `.claude-plugin/plugin.json` and `hooks/hooks.json` holding every definition |
-| `codex` | `~/.codex/hooks.json`, each group marked with `x-hook-owner:<program>` |
+| `codex` | `~/.codex/hooks.json`, each group marked with the key `<program>` |
 | `grok` | One file per definition, `~/.grok/hooks/<program>-<name>.json` |
 | `gemini-cli` | Marked groups under `hooks` in `~/.gemini/settings.json` |
 | `cursor` | Marked scripts in `~/.cursor/hooks.json` |
 
-`claudePluginFiles`, `codexHooksWith` and `grokHookFiles` build those files, if your program writes hooks without the sync engine. Codex keys each hook's approval by its position in the file, so `codexHooksWith` never moves a group that isn't yours. A group no longer wanted becomes an empty placeholder until a new one takes its slot. It returns the groups written new or changed under `review`: Codex skips them until the user approves them in `/hooks`.
+`claudePluginFiles`, `codexHooksWith` and `grokHookFiles` build those files, if your program writes hooks without the sync engine. Codex keys each hook's approval by its position in the file, so `codexHooksWith` never moves a group that isn't yours. A program named after a field of a hook group or Cursor script (`hooks`, `matcher`, `sequential`, `type`, `command`, `prompt`, `model`, `timeout`, `failClosed`, `loop_limit`) can't write hooks: its key would overwrite that field. A group no longer wanted becomes an empty placeholder until a new one takes its slot. It returns the groups written new or changed under `review`: Codex skips them until the user approves them in `/hooks`.
 
 ## In a sync
 
@@ -175,4 +175,4 @@ const defs: LocalSource = {
 
 Only the root plan's sources may give them, since both run commands. An agent gets them only when the host's `kinds` has an `mcp` or `agentHooks` cell for it.
 
-The sync records a hash of each entry it writes. An entry someone edited by hand is held: neither overwritten nor removed, and listed under `entries` in the report. The one exception is the first sync after upgrading from skillrc 0.2: hook entries 0.2 wrote are replaced with the source's copy, even if edited by hand. Delete it and the next sync writes the file's value again.
+The sync records a hash of each entry it writes. An entry someone edited by hand is held: neither overwritten nor removed, and listed under `entries` in the report. Delete it and the next sync writes the file's value again.
