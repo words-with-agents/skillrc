@@ -170,18 +170,6 @@ export async function fetchClone(
   const runGit: typeof git = (args, options) => git(args, { ...options, signal: backgroundSignal });
   await recoverTree(cache, root, key, runGit, signal);
   let written = readMarker(cache.marker, cache.tree);
-  if (written && written.skipsRefused !== SKIPS_REFUSED && written.refused.length > 0)
-    // Written when every system left out what Windows can't write: written again, which needs no
-    // network, so this system gets those files too.
-    try {
-      written = {
-        commit: written.commit,
-        ...(await writeTree(cache, written.commit, runGit, signal)),
-      };
-    } catch (error) {
-      if (!(error instanceof GitError)) throw error;
-      written = undefined;
-    }
   if (offline) {
     if (!written) throw new UserError(`${url} has never been fetched and --offline is set`);
     return { dir: cache.tree, ...written };
@@ -240,7 +228,7 @@ export async function fetchClone(
 /** Whether this system leaves out the paths Windows can't write (`Refusal`). */
 const SKIPS_REFUSED = process.platform === "win32";
 
-type Marker = Omit<CachedClone, "dir"> & { skipsRefused?: boolean };
+type Marker = Omit<CachedClone, "dir">;
 
 function readMarker(marker: string, tree: string): Marker | undefined {
   if (!existsSync(tree)) return undefined;
@@ -249,15 +237,19 @@ function readMarker(marker: string, tree: string): Marker | undefined {
 
 function markedCommit(marker: string): Marker | undefined {
   const raw = readJsonOrNothing(marker);
-  if (!isRecord(raw) || typeof raw.commit !== "string" || !Array.isArray(raw.collisions))
+  if (
+    !isRecord(raw) ||
+    typeof raw.commit !== "string" ||
+    !Array.isArray(raw.collisions) ||
+    !Array.isArray(raw.refused) ||
+    !Array.isArray(raw.submodules)
+  )
     return undefined;
   return {
     commit: raw.commit,
     collisions: raw.collisions,
-    refused: Array.isArray(raw.refused) ? raw.refused : [],
-    submodules: Array.isArray(raw.submodules) ? raw.submodules : [],
-    // Trees written before the field left them out on every system.
-    skipsRefused: typeof raw.skipsRefused === "boolean" ? raw.skipsRefused : true,
+    refused: raw.refused,
+    submodules: raw.submodules,
   };
 }
 
@@ -431,7 +423,7 @@ async function writeTree(
   mkdirSync(temp, { recursive: true });
   try {
     const paths = await checkoutTree(cache.repo, commit, temp, runGit);
-    const metadata = { commit, ...paths, skipsRefused: SKIPS_REFUSED };
+    const metadata = { commit, ...paths };
     writeJson(`${cache.tree}.${process.pid}.pending`, metadata);
     // Moved aside, not deleted, so a kill here leaves a whole tree for `recoverTree`.
     const replaced = existsSync(cache.tree);
