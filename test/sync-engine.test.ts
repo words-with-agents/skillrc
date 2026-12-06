@@ -19,7 +19,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { Places } from "skillrc/io";
+import { hashValue, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -1201,6 +1201,154 @@ it("keeps surviving Codex hook groups unchanged when their source is unavailable
   const report = await sync(places, engine);
   expect(report.errors).toEqual([`defs: ${folder} does not exist`]);
   expect(readFileSync(file, "utf8")).toBe(edited);
+});
+
+it.each([
+  {
+    agent: "codex",
+    event: "SessionStart",
+    item: { hooks: [{ type: "command", command: "echo new" }] },
+    cell: (file: string) => ({ style: "file" as const, file: () => file }),
+    slot: {},
+  },
+  {
+    agent: "gemini-cli",
+    event: "SessionStart",
+    item: { hooks: [{ type: "command", command: "echo new" }] },
+    cell: (file: string) => ({
+      style: "entries" as const,
+      file: () => file,
+      format: "json" as const,
+    }),
+    slot: { [`${PROGRAM}Slot`]: 0 },
+  },
+  {
+    agent: "cursor",
+    event: "sessionStart",
+    item: { command: "echo new" },
+    cell: (file: string) => ({
+      style: "entries" as const,
+      file: () => file,
+      format: "json" as const,
+    }),
+    slot: { [`${PROGRAM}Slot`]: 0 },
+  },
+])(
+  "replaces $agent hook entries keyed by the bare program name",
+  async ({ agent, event, item, cell, slot }) => {
+    const folder = join(root, "definitions");
+    const file = join(home, `.${agent}`, "hooks.json");
+    const user =
+      agent === "cursor"
+        ? { command: "echo user" }
+        : { hooks: [{ type: "command", command: "echo user" }] };
+    const old =
+      agent === "cursor"
+        ? { [PROGRAM]: "defs", command: "echo old" }
+        : { [PROGRAM]: "defs", hooks: [{ type: "command", command: "echo old" }] };
+    write(join(folder, "hooks.json"), JSON.stringify({ hooks: { [event]: [item] } }));
+    write(file, JSON.stringify({ hooks: { [event]: [old, user] } }));
+    const current = plan([
+      { ...local("defs", folder), files: { agentHooks: { [agent]: "hooks.json" } } },
+    ]);
+    current.root.agents = [agent];
+    const engine: SyncHost = {
+      ...host(() => current),
+      targets: async () => [{ dir: target, agents: [agent] }],
+      kinds: { [agent]: { home: () => dirname(file), agentHooks: cell(file) } },
+    };
+    const report = await sync(places, engine);
+    expect(report.errors).toEqual([]);
+    const now = { [`x-hook-owner:${PROGRAM}`]: "defs", ...item, ...slot };
+    const hooks = JSON.parse(readFileSync(file, "utf8")).hooks[event];
+    expect(hooks).toEqual(agent === "codex" ? [now, user] : [user, now]);
+    expect(report.warnings.filter((line) => line.includes("removed"))).toEqual([
+      `${join("~", `.${agent}`, "hooks.json")}: removed the hooks.${event} entries keyed "${PROGRAM}", which an older ${PROGRAM} wrote`,
+    ]);
+
+    const written = readFileSync(file, "utf8");
+    const again = await sync(places, engine);
+    expect(readFileSync(file, "utf8")).toBe(written);
+    expect(again.warnings.filter((line) => line.includes("removed"))).toEqual([]);
+    expect(again.entries).toMatchObject({ added: [], updated: [], removed: [], review: [] });
+  },
+);
+
+/** A host whose one agent takes hooks from `folder`'s hooks.json into `file`, marked entries. */
+function markedHookHost(agent: "gemini-cli" | "cursor", folder: string, file: string) {
+  const current = plan([
+    { ...local("defs", folder), files: { agentHooks: { [agent]: "hooks.json" } } },
+  ]);
+  current.root.agents = [agent];
+  return {
+    ...host(() => current),
+    targets: async () => [{ dir: target, agents: [agent] }],
+    kinds: {
+      [agent]: {
+        home: () => dirname(file),
+        agentHooks: { style: "entries", file: () => file, format: "json" },
+      },
+    },
+  } satisfies SyncHost;
+}
+
+it("keeps a hook of the user's whose program key is not a definition's name", async () => {
+  const folder = join(root, "definitions");
+  const file = join(home, ".cursor", "hooks.json");
+  const user = { command: "echo user", [PROGRAM]: false };
+  write(
+    join(folder, "hooks.json"),
+    JSON.stringify({ hooks: { sessionStart: [{ command: "echo new" }] } }),
+  );
+  write(file, JSON.stringify({ hooks: { sessionStart: [user] } }));
+  const report = await sync(places, markedHookHost("cursor", folder, file));
+  expect(report.errors).toEqual([]);
+  expect(JSON.parse(readFileSync(file, "utf8")).hooks.sessionStart).toEqual([
+    user,
+    { [`x-hook-owner:${PROGRAM}`]: "defs", command: "echo new", [`${PROGRAM}Slot`]: 0 },
+  ]);
+  expect(report.warnings.filter((line) => line.includes("removed"))).toEqual([]);
+});
+
+it("removes a pruned Gemini CLI item once when it also carries the program key", async () => {
+  const folder = join(root, "definitions");
+  const file = join(home, ".gemini", "settings.json");
+  const group = { hooks: [{ type: "command", command: "echo hook" }] };
+  write(join(folder, "hooks.json"), JSON.stringify({ hooks: { SessionStart: [group] } }));
+  const engine = markedHookHost("gemini-cli", folder, file);
+  expect((await sync(places, engine)).errors).toEqual([]);
+  const ours = JSON.parse(readFileSync(file, "utf8")).hooks.SessionStart[0];
+  const both = { ...ours, [PROGRAM]: "defs" };
+  const user = { hooks: [{ type: "command", command: "echo user" }] };
+  write(file, JSON.stringify({ hooks: { SessionStart: [both, user] } }));
+  const stateFile = join(places.state, "state.json");
+  const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  state.entries["agentHooks/gemini-cli/defs/SessionStart/0"].hash = hashValue(both);
+  writeFileSync(stateFile, JSON.stringify(state));
+  write(join(folder, "hooks.json"), JSON.stringify({ hooks: {} }));
+
+  const report = await sync(places, engine);
+  expect(report.errors).toEqual([]);
+  expect(JSON.parse(readFileSync(file, "utf8")).hooks.SessionStart).toEqual([user]);
+});
+
+it("keeps an old hook entry while its source is unavailable", async () => {
+  const folder = join(root, "definitions");
+  const file = join(home, ".gemini", "settings.json");
+  const group = { hooks: [{ type: "command", command: "echo hook" }] };
+  write(join(folder, "hooks.json"), JSON.stringify({ hooks: { SessionStart: [group] } }));
+  const engine = markedHookHost("gemini-cli", folder, file);
+  expect((await sync(places, engine)).errors).toEqual([]);
+  const ours = JSON.parse(readFileSync(file, "utf8")).hooks.SessionStart[0];
+  const old = { [PROGRAM]: "defs", hooks: [{ type: "command", command: "echo old" }] };
+  const before = JSON.stringify({ hooks: { SessionStart: [ours, old] } });
+  write(file, before);
+  renameSync(folder, join(root, "unavailable"));
+
+  const report = await sync(places, engine);
+  expect(report.errors).toEqual([`defs: ${folder} does not exist`]);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(report.warnings.filter((line) => line.includes("removed"))).toEqual([]);
 });
 
 it("does not write a Claude plugin unless the host enables it", async () => {

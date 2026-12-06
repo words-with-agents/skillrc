@@ -124,8 +124,6 @@ export interface State {
   /** MCP records outside the current config file, grouped by file and then entry id. */
   otherMcpEntries?: Record<string, Record<string, OwnedEntry>>;
   otherHookEntries?: Record<string, Record<string, OwnedEntry>>;
-  /** Records without a known base directory, which the first releases of the program built on this wrote (until 2026-11-30); kept out of reconciliation. */
-  unresolvedOwnership?: Ownership;
 }
 
 type Ownership = Pick<State, "links" | "entries" | "otherMcpEntries" | "otherHookEntries">;
@@ -208,11 +206,11 @@ export function loadState(
     ...(isRecord(raw.skillChanges)
       ? { skillChanges: records(raw.skillChanges, skillChanges) }
       : {}),
-    ...loadOwnership(places, raw, warnings),
+    ...loadOwnership(raw),
   };
 }
 
-/** A Windows path rooted on the current drive also lacks a stable base. */
+/** An absolute path; on Windows one rooted on the current drive also lacks a stable base. */
 const hasKnownBase = (path: string) =>
   isAbsolute(path) && (process.platform !== "win32" || parse(path).root.length > 1);
 
@@ -227,89 +225,61 @@ function readOwnership(raw: Record<string, unknown>): Required<Ownership> {
   };
 }
 
-function loadOwnership(
-  places: Places,
-  raw: Record<string, unknown>,
-  warnings?: string[],
-): Ownership & {
-  unresolvedOwnership?: Ownership;
-} {
-  const active = readOwnership(raw);
-  const unresolved = readOwnership(
-    isRecord(raw.unresolvedOwnership) ? raw.unresolvedOwnership : {},
-  );
-  for (const [path, record] of Object.entries(active.links)) {
-    if (hasKnownBase(path)) continue;
-    unresolved.links[path] = record;
-    delete active.links[path];
-  }
-  const separateEntries = (
-    entries: Record<string, OwnedEntry>,
-    pending: Record<string, OwnedEntry>,
-    groupHasKnownBase = true,
-  ) => {
-    for (const [id, record] of Object.entries(entries)) {
-      if (groupHasKnownBase && hasKnownBase(record.file)) {
-        record.file = resolve(record.file);
-        continue;
-      }
-      pending[id] = record;
-      delete entries[id];
-    }
-  };
-  separateEntries(active.entries, unresolved.entries);
-  for (const kind of ["otherMcpEntries", "otherHookEntries"] as const)
-    for (const [path, entries] of Object.entries(active[kind])) {
-      const pending = unresolved[kind][path] ?? dict<OwnedEntry>();
-      separateEntries(entries, pending, hasKnownBase(path));
-      if (Object.keys(pending).length) unresolved[kind][path] = pending;
-      if (!Object.keys(entries).length) delete active[kind][path];
-    }
-
-  active.links = destinationRecords(active.links);
-  active.otherMcpEntries = profileEntries(active.otherMcpEntries);
-  active.otherHookEntries = profileEntries(active.otherHookEntries);
-  const omitEmpty = (ownership: Required<Ownership>): Ownership =>
-    Object.fromEntries(
-      Object.entries(ownership).filter(([, records]) => Object.keys(records).length),
-    );
-
-  const known = omitEmpty(active);
-  const pending = omitEmpty(unresolved);
-  if (!Object.keys(pending).length) return known;
-  warnings?.push(
-    [
-      `legacy ownership paths have no recorded base directory and are excluded from sync. A live sync saves them under unresolvedOwnership in ${tildify(placePaths(places).state())}.`,
-      "To recover only verified records, move file links to links[absoluteFile].",
-      "For MCP and hook entries, set record.file to the verified absolute destination and move the record to otherMcpEntries[absoluteFile][id] or otherHookEntries[absoluteFile][id], respectively.",
-      "Leave entries[id] intact and do not overwrite existing records.",
-    ].join(" "),
-  );
-  return { ...known, unresolvedOwnership: pending };
-}
-
-function destinationRecords<T>(
+/**
+ * The records of `parsed` whose path has a known base, each under its path resolved, so
+ * `/a/./b` and `/a/b` are one destination; where two meet, `combine` keeps one.
+ */
+function resolvedRecords<T>(
   parsed: Record<string, T>,
   combine: (older: T, canonical: T) => T = (_older, canonical) => canonical,
 ) {
-  const normalized = dict<T>();
+  const kept = dict<T>();
   for (const [path, record] of Object.entries(parsed)) {
+    if (!hasKnownBase(path)) continue;
     const file = resolve(path);
-    const previous = normalized[file];
-    normalized[file] =
+    const previous = kept[file];
+    kept[file] =
       previous === undefined
         ? record
         : path === file
           ? combine(previous, record)
           : combine(record, previous);
   }
-  return normalized;
+  return kept;
 }
 
-const profileEntries = (value: Record<string, Record<string, OwnedEntry>>) =>
-  destinationRecords(value, (older, canonical) =>
-    Object.assign(dict<OwnedEntry>(), older, canonical),
+/** The entries whose file has a known base, each with its file resolved. */
+function resolvedEntries(entries: Record<string, OwnedEntry>) {
+  const kept = dict<OwnedEntry>();
+  for (const [id, entry] of Object.entries(entries))
+    if (hasKnownBase(entry.file)) kept[id] = { ...entry, file: resolve(entry.file) };
+  return kept;
+}
+
+/** The ownership records state.json holds, without those whose path has no known base. */
+function loadOwnership(raw: Record<string, unknown>): Ownership {
+  const owned = readOwnership(raw);
+  const grouped = (groups: Record<string, Record<string, OwnedEntry>>) => {
+    const kept = resolvedRecords(
+      Object.fromEntries(
+        Object.entries(groups).map(([path, entries]) => [path, resolvedEntries(entries)]),
+      ),
+      (older, canonical) => Object.assign(dict<OwnedEntry>(), older, canonical),
+    );
+    for (const [path, entries] of Object.entries(kept))
+      if (!Object.keys(entries).length) delete kept[path];
+    return kept;
+  };
+  const active: Required<Ownership> = {
+    links: resolvedRecords(owned.links),
+    entries: resolvedEntries(owned.entries),
+    otherMcpEntries: grouped(owned.otherMcpEntries),
+    otherHookEntries: grouped(owned.otherHookEntries),
+  };
+  return Object.fromEntries(
+    Object.entries(active).filter(([, records]) => Object.keys(records).length),
   );
+}
 
 function ownedEntry(record: unknown): OwnedEntry | undefined {
   if (!isRecord(record)) return undefined;
@@ -453,17 +423,21 @@ function pendingUpdate(record: unknown): PendingUpdate | undefined {
   };
 }
 
+/** The prefix of the tree hash a fork record holds; a record without it is computed again. */
+export const FORK_TREE_VERSION = "v2:";
+
 function forkRecord(record: unknown): ForkState | undefined {
   if (!isRecord(record)) return undefined;
   const upstream = text(record.upstream);
-  if (!upstream) return undefined;
+  const tree = text(record.tree);
+  if (!upstream || !tree?.startsWith(FORK_TREE_VERSION)) return undefined;
   const files = Array.isArray(record.files)
     ? record.files.filter((file): file is string => typeof file === "string")
     : [];
   return {
     ...strings(record, "base"),
     upstream,
-    tree: text(record.tree) ?? "",
+    tree,
     files,
   };
 }

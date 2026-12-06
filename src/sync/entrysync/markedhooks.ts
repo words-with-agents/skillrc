@@ -1,19 +1,11 @@
 // Hooks the program merges into a JSON file the agent shares with the user: Gemini CLI's matcher
 // groups in ~/.gemini/settings.json and Cursor's scripts in ~/.cursor/hooks.json. Each item it
-// writes under `hooks.<event>` carries `"<program>": "<source>"` and is added, changed or removed
-// alone; every other item, and every other byte of the file, stays as it was.
+// writes under `hooks.<event>` carries `"x-hook-owner:<program>": "<source>"` (`hookMark`) and
+// `"<program>Slot": <n>`, and is added, changed or removed alone; every other item, and every
+// other byte of the file, stays as it was.
 import { type Places } from "fleethosts/places";
-import {
-  decideEntry,
-  dict,
-  hashValue,
-  isRecord,
-  type KeyEdit,
-  sameValue,
-  tildify,
-} from "../../io/index.ts";
+import { decideEntry, dict, isRecord, type KeyEdit, sameValue, tildify } from "../../io/index.ts";
 import { type HookDefAgent, type HookEvents } from "../../definitions/index.ts";
-import { type OwnedEntry } from "../state.ts";
 import {
   editHookFile,
   type HookCtx,
@@ -21,7 +13,10 @@ import {
   hookDefinitions,
   hookKeys,
   type HookPlan,
+  knownDefinition,
   type Ledger,
+  oldMarkedItems,
+  oldMarkedRemoved,
   ownedGroups,
   recordedSlots,
   splitLast,
@@ -32,45 +27,23 @@ import {
 /** What a sync does to one event's list: items replaced by index, removed, and added at the end. */
 interface ListPlan {
   replace: Map<number, unknown>;
-  remove: number[];
+  remove: Set<number>;
   add: { before: number; value: unknown }[];
 }
 
 /** The key that keeps a marked hook's slot, `<program>Slot`. */
 const hookSlot = (places: Places) => `${places.program}Slot`;
 
-function hookSlots(
-  places: Places,
-  list: readonly unknown[],
-  indices: readonly number[],
-  records: readonly (OwnedEntry | undefined)[],
-) {
+/** The slot of each marked item, or undefined when an item has none or two share one. */
+function hookSlots(places: Places, list: readonly unknown[], indices: readonly number[]) {
   const slots = new Map<number, number>();
-  // Entries without a slot: written before slots (2026-11-22) by the first releases of the program built on this, and matched by hash.
-  const legacy: number[] = [];
   for (const index of indices) {
     const item = list[index];
     const slot = isRecord(item) ? item[hookSlot(places)] : undefined;
-    if (typeof slot === "number" && Number.isSafeInteger(slot) && slot >= 0) {
-      if (slots.has(slot)) return undefined;
-      slots.set(slot, index);
-    } else legacy.push(index);
-  }
-  const unmatched = legacy.filter((index) => {
-    const hash = hashValue(list[index]);
-    const slot = records.findIndex((record, slot) => record?.hash === hash && !slots.has(slot));
-    if (slot < 0) return true;
+    if (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0 || slots.has(slot))
+      return undefined;
     slots.set(slot, index);
-    return false;
-  });
-  const remaining = records.flatMap((record, slot) => (record && !slots.has(slot) ? [slot] : []));
-  if (unmatched.length > 0 && remaining.length > 0 && remaining.length !== unmatched.length)
-    return undefined;
-  let free = 0;
-  unmatched.forEach((index, ordinal) => {
-    while (slots.has(free)) free++;
-    slots.set(remaining[ordinal] ?? free, index);
-  });
+  }
   return slots;
 }
 
@@ -117,7 +90,7 @@ function planMarkedKey(
 ) {
   const entryId = (slot: number) => `${prefix}${key}/${slot}`;
   const records = Array.from({ length: count }, (_, slot) => ledger.record(entryId(slot), file));
-  const slots = hookSlots(places, list, have, records);
+  const slots = hookSlots(places, list, have);
   if (!slots) {
     for (const [slot, record] of records.entries())
       if (record) ledger.report.held.push({ id: entryId(slot), file });
@@ -126,7 +99,7 @@ function planMarkedKey(
     );
     return;
   }
-  const plan: ListPlan = plans.get(event) ?? { replace: new Map(), remove: [], add: [] };
+  const plan: ListPlan = plans.get(event) ?? { replace: new Map(), remove: new Set(), add: [] };
   plans.set(event, plan);
   const order = [
     ...new Set([...Array(Math.max(want.length, records.length)).keys(), ...slots.keys()]),
@@ -154,7 +127,7 @@ function planMarkedKey(
           value: decision.value,
         });
       else plan.replace.set(index, decision.value);
-    else if (decision.action === "prune" && index !== undefined) plan.remove.push(index);
+    else if (decision.action === "prune" && index !== undefined) plan.remove.add(index);
   }
 }
 
@@ -168,16 +141,17 @@ function listEdits(
     const path = ["hooks", event];
     const length = (Object.hasOwn(lists, event) ? lists[event]?.length : undefined) ?? 0;
     // An event the program empties goes.
-    if (length > 0 && remove.length === length && add.length === 0) {
+    if (length > 0 && remove.size === length && add.length === 0) {
       edits.push({ path });
       continue;
     }
     for (const [item, value] of replace) edits.push({ path, item, value });
-    for (const item of remove.sort((a, b) => b - a)) edits.push({ path, item });
+    const removed = [...remove].sort((a, b) => b - a);
+    for (const item of removed) edits.push({ path, item });
     add
       .sort((left, right) => left.before - right.before)
       .forEach(({ before, value }, index) => {
-        const item = before - remove.filter((removed) => removed < before).length + index;
+        const item = before - removed.filter((gone) => gone < before).length + index;
         edits.push({ path, item, value, insert: true });
       });
   }
@@ -208,6 +182,12 @@ function planMarked(
   const recorded = recordedSlots(ledger, prefix);
   const done: HookDone[] = [];
   const plans = new Map<string, ListPlan>();
+  const notes: string[] = [];
+  const known = knownDefinition(ledger, prefix, definitions, frozen);
+  for (const [event, remove] of oldMarkedItems(places, root, known)) {
+    plans.set(event, { replace: new Map(), remove, add: [] });
+    notes.push(oldMarkedRemoved(places, file, event));
+  }
   for (const key of hookKeys(owned, recorded, definitions)) {
     const [name, event] = splitLast(key);
     // A definition whose source did not sync keeps its items, and their records, as they are.
@@ -236,7 +216,7 @@ function planMarked(
   const edits = listEdits(plans, lists);
   if (root === undefined && edits.length > 0)
     for (const [key, value] of Object.entries(seed ?? {})) edits.unshift({ path: [key], value });
-  return { edits, done };
+  return { edits, done, notes };
 }
 
 export function markedHooks(ctx: HookCtx, agent: "gemini-cli" | "cursor", ledger: Ledger) {

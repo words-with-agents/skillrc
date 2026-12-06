@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { GitError } from "fleethosts/exec";
 import { type Places, placePaths } from "fleethosts/places";
 import {
   changedFiles,
@@ -15,7 +14,7 @@ import {
 } from "../../io/index.ts";
 import { type Fork, type Plan } from "../plan.ts";
 import { teamGitProblem } from "../teamurl.ts";
-import { type State } from "../state.ts";
+import { FORK_TREE_VERSION, type State } from "../state.ts";
 import { confine } from "./locate.ts";
 
 function forkGitSource(loaded: Plan, fork: Fork) {
@@ -62,27 +61,10 @@ export async function forkUpstream(
   return { dir, commit: clone.commit };
 }
 
-/** Resolves a fork's base, with recovery guidance for the old importer's placeholder. */
-export async function forkBase(
-  places: Places,
-  fork: Fork,
-  key: string,
-  team = false,
-): Promise<string | undefined> {
+/** The fork's base folder upstream, or undefined when the fork records no base. */
+export async function forkBase(places: Places, fork: Fork, team = false) {
   if (fork.base === undefined) return undefined;
-  try {
-    return (await forkUpstream(places, fork, fork.base, team)).dir;
-  } catch (error) {
-    if (
-      fork.base === "unknown" &&
-      error instanceof GitError &&
-      error.result.stderr.split(/\r?\n/).includes("fatal: couldn't find remote ref unknown")
-    )
-      throw new UserError(
-        `the upstream has no ref named "unknown"; if an older ${places.program} imported this fork without a known base, remove "base" from "forks".${JSON.stringify(key)} in your manifest and run \`${places.program} merge ${key}\` again`,
-      );
-    throw error;
-  }
+  return (await forkUpstream(places, fork, fork.base, team)).dir;
 }
 
 function forkRepositoryLabel(from: string): string {
@@ -117,8 +99,6 @@ interface ForkHead {
   team: boolean;
   dir: () => Promise<string>;
 }
-
-const FORK_TREE_VERSION = "v2:";
 
 /**
  * Compares each fork's `base` with the skill's folder at the commit upstream has now, and records
@@ -190,19 +170,13 @@ export async function checkForks(
       }
     }
     const known = forks[name];
-    if (
-      known &&
-      known.base === fork.base &&
-      known.upstream === head.commit &&
-      known.tree.startsWith(FORK_TREE_VERSION)
-    )
-      continue;
+    if (known && known.base === fork.base && known.upstream === head.commit) continue;
     let files: string[] = [];
     let tree = FORK_TREE_VERSION;
     // Without a base, nothing is known to be in common, so every upstream file counts as changed.
     if (fork.base === undefined || !head.commit.startsWith(fork.base.toLowerCase()))
       try {
-        const base = await forkBase(places, fork, name, head.team);
+        const base = await forkBase(places, fork, head.team);
         const dir = await head.dir();
         const upstream = hashDir(places, dir);
         const modes = executables(places, dir);

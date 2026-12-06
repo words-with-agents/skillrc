@@ -35,7 +35,7 @@ describe("state.json", () => {
     expect("constructor" in loaded.sources).toBe(false);
   });
 
-  it("keeps records whose path has no known base out of the sync, and saves them aside", () => {
+  it("reads only the records whose path has a known base", () => {
     const at = places();
     const link = {
       source: "s",
@@ -53,23 +53,62 @@ describe("state.json", () => {
         skills: {},
         links: { "profile/AGENTS.md": link, [known]: link },
         entries: { "mcp/docs": entry("profile/config.toml"), "mcp/here": entry(known) },
+        otherMcpEntries: {
+          "profile/config.toml": { "mcp/docs": entry("profile/config.toml") },
+          [known]: { "mcp/here": entry(known), "mcp/docs": entry("profile/config.toml") },
+        },
       }),
     ) as State;
     saveState(at, state);
 
-    const warnings: string[] = [];
-    const loaded = loadState(at, { warnings });
+    const loaded = loadState(at);
     expect(Object.keys(loaded.links ?? {})).toEqual([known]);
     expect(Object.keys(loaded.entries ?? {})).toEqual(["mcp/here"]);
-    expect(loaded.unresolvedOwnership).toEqual({
-      links: { "profile/AGENTS.md": { ...link, link: "symlink" } },
-      entries: { "mcp/docs": entry("profile/config.toml") },
-    });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("unresolvedOwnership");
+    expect(loaded.otherMcpEntries).toEqual({ [known]: { "mcp/here": entry(known) } });
+  });
 
-    saveState(at, loaded);
-    expect(loadState(at).unresolvedOwnership).toEqual(loaded.unresolvedOwnership);
+  it("reads an absolute path with a `.` segment as the path it leads to", () => {
+    const at = places();
+    const dir = scratch();
+    const dotted = (file: string) => `${dir}/./${file}`;
+    const link = {
+      source: "s",
+      kind: "instructions",
+      item: "AGENTS.md",
+      agent: "codex",
+      target: "t",
+      link: "copy",
+      hash: "h",
+    };
+    const entry = { file: dotted("config.toml"), key: "mcpServers.docs", hash: "h" };
+    saveState(at, {
+      version: 1,
+      sources: {},
+      skills: {},
+      links: { [dotted("AGENTS.md")]: link },
+      entries: { "mcp/codex/docs": entry },
+      otherMcpEntries: { [dotted("other.toml")]: { "mcp/codex/docs": entry } },
+    } as State);
+
+    const loaded = loadState(at);
+    const file = join(dir, "config.toml");
+    expect(Object.keys(loaded.links ?? {})).toEqual([join(dir, "AGENTS.md")]);
+    expect(loaded.entries?.["mcp/codex/docs"]?.file).toBe(file);
+    expect(loaded.otherMcpEntries).toEqual({
+      [join(dir, "other.toml")]: { "mcp/codex/docs": { ...entry, file } },
+    });
+  });
+
+  it("drops a fork record whose tree is not a v2 hash, so the next sync computes it again", () => {
+    const at = places();
+    const fork = (tree: string) => ({ base: "b", upstream: "u", tree, files: ["SKILL.md"] });
+    saveState(at, {
+      version: 1,
+      sources: {},
+      skills: {},
+      forks: { old: fork("0123abcd"), current: fork("v2:0123abcd") },
+    } as State);
+    expect(loadState(at).forks).toEqual({ current: fork("v2:0123abcd") });
   });
 
   it("copies a state file it cannot read to the backup folder only when asked to", () => {

@@ -175,4 +175,4 @@ const defs: LocalSource = {
 
 Only the root plan's sources may give them, since both run commands. An agent gets them only when the host's `kinds` has an `mcp` or `agentHooks` cell for it.
 
-The sync records a hash of each entry it writes. An entry someone edited by hand is held: neither overwritten nor removed, and listed under `entries` in the report. Delete it and the next sync writes the file's value again.
+The sync records a hash of each entry it writes. An entry someone edited by hand is held: neither overwritten nor removed, and listed under `entries` in the report. The one exception is the first sync after upgrading from skillrc 0.2: hook entries 0.2 wrote are replaced with the source's copy, even if edited by hand. Delete it and the next sync writes the file's value again.
