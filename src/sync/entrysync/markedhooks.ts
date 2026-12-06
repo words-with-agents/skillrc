@@ -1,6 +1,6 @@
 // Hooks the program merges into a JSON file the agent shares with the user: Gemini CLI's matcher
 // groups in ~/.gemini/settings.json and Cursor's scripts in ~/.cursor/hooks.json. Each item it
-// writes under `hooks.<event>` carries `"<program>": "<source>"` (`hookMark`) and
+// writes under `hooks.<event>` carries its definition's name under `hookMark(places)` and
 // `"<program>Slot": <n>`, and is added, changed or removed alone; every other item, and every
 // other byte of the file, stays as it was.
 import { type Places } from "fleethosts/places";

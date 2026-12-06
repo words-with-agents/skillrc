@@ -127,6 +127,8 @@ export function hasCachedClone(url: string, ref: string | undefined, root: strin
  * `skills` package clones into a temporary folder on every call; this cache is what lets a timer
  * run cheap and lets `--offline` work.
  *
+ * Use a platform-local `root`: a cached checkout can omit paths its operating system cannot write.
+ *
  * git keeps a bare repository, and each new commit is written out to a fresh folder from its tree,
  * never updated in place: a checkout that git later compares with the disk misreads names on
  * macOS, where the file system folds case and Unicode normalization, and `git clean` then deletes

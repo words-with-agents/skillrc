@@ -19,6 +19,8 @@ const clone = await fetchClone(places, gitUrl("acme/skills"), "main", `${placePa
 
 `fetchClone(places, url, ref, root, options?)` returns the files of `url` at `ref`, or at the default branch when `ref` is `undefined`. It keeps them under `root` between runs, so a timer run stays cheap and an offline run still has them.
 
+Use a platform-local cache root. A checkout can omit paths its operating system cannot write, and a cache hit reuses that checkout without writing those paths again.
+
 For each repository and ref, the cache keeps three entries, named by `cloneKey(url, ref)`:
 
 | Entry | What it holds |

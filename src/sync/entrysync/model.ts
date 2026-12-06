@@ -302,7 +302,7 @@ export const changedWhileWriting = (places: Places, path: string) =>
   `${tildify(path)} changed while ${places.program} was writing it; ${places.program} will try again on the next sync`;
 
 // What the JSON hook files of Codex, Gemini CLI and Cursor share: the program's groups or items
-// carry `"<program>": "<definition>"` (`hookMark`), and each id ends in the nth slot
+// carry their definition's name under `hookMark(places)`, and each id ends in the nth slot
 // of its definition's event.
 
 /** Appends to the list under `key`. */

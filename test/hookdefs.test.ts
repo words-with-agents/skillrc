@@ -347,20 +347,21 @@ describe("another program's hooks", () => {
     expect(grokHookName(other, "deskhooks-.json")).toBeUndefined();
     const codex = codexHooksWith(other, undefined, { log: LOG });
     expect((codex.file.hooks as HookEvents).SessionStart![0]).toEqual({
-      deskhooks: "log",
+      "x-hook-owner:deskhooks": "log",
       ...LOG.SessionStart![0],
     });
     expect(JSON.stringify([plugin, codex.file])).not.toContain("fleetrc");
   });
 
-  it.each(["hooks", "matcher", "sequential", "command", "type", "timeout"])(
-    "refuses to mark hooks for a program named %s",
-    (program) => {
-      expect(() => codexHooksWith({ ...other, program }, undefined, { format: FORMAT })).toThrow(
-        `a program named "${program}" can't own hooks`,
-      );
-    },
-  );
+  it.each(["hooks", "matcher"])("keeps owned slots stable for a program named %s", (program) => {
+    const at = { ...other, program };
+    const first = codexHooksWith(at, undefined, { format: FORMAT });
+    expect(first.slots).toEqual([{ name: "format", event: "PostToolUse", index: 0 }]);
+    const again = codexHooksWith(at, first.file, { format: FORMAT });
+    expect(again.file).toEqual(first.file);
+    expect(again.slots).toEqual(first.slots);
+    expect(again.review).toEqual([]);
+  });
 });
 
 describe("codexHooksWith", () => {

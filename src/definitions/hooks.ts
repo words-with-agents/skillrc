@@ -562,31 +562,16 @@ export function grokHookFiles(
   return files;
 }
 
-/** The fields of an entry that carries the mark: a Codex or Gemini CLI group, a Cursor script. */
-const MARKED_ENTRY_FIELDS = new Set(
-  (["codex", "gemini-cli", "cursor"] as const).flatMap((agent) => {
-    const format = FORMATS[agent];
-    return format.flat
-      ? Object.values(format.handlers).flat()
-      : ["matcher", "hooks", ...format.groupKeys];
-  }),
-);
-
 /**
  * The key that marks a hook entry as the program's, holding the definition's name: a matcher group in
  * Codex's hooks.json or Gemini CLI's settings.json, a script in Cursor's hooks.json. Each ignores
  * keys it doesn't know there: Codex inside a group (codex 0.171.0 ran a marked group's hook) though
  * not at the file's top level, Gemini CLI in a group (hookRegistry.ts reads only `matcher`,
  * `sequential` and `hooks`), Cursor in a script (validators/hooksConfig.js checks known fields
- * only). A program named after one of the entry's own fields would overwrite it, so it is refused.
+ * only).
  */
-export function hookMark(places: Places) {
-  if (MARKED_ENTRY_FIELDS.has(places.program))
-    throw new Error(
-      `a program named "${places.program}" can't own hooks: Codex, Gemini CLI and Cursor hook entries have a "${places.program}" field, which the program's ownership key would overwrite`,
-    );
-  return places.program;
-}
+export const hookMark = (places: Places) =>
+  places.legacyHookMark ?? `x-hook-owner:${places.program}`;
 
 /** Where a group the program owns sits in Codex's hooks.json. */
 export interface CodexSlot {

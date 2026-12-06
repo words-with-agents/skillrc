@@ -19,7 +19,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { Places } from "skillrc/io";
+import { hashValue, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -1170,6 +1170,82 @@ it("keeps the previous index skill and state when staging times out", async () =
   }
 });
 
+it.each([
+  ["codex", "SessionStart", undefined],
+  ["gemini-cli", "SessionStart", undefined],
+  ["cursor", "stop", undefined],
+  ["codex", "SessionStart", "x-custom-owner"],
+  ["gemini-cli", "SessionStart", "x-custom-owner"],
+  ["cursor", "stop", "x-custom-owner"],
+] as const)(
+  "keeps and prunes installed %s %s hooks (owner override: %s)",
+  async (agent, event, override) => {
+    const at = override ? Object.freeze({ ...places, legacyHookMark: override }) : places;
+    const folder = join(root, "definitions");
+    const agentHome = join(home, `.${agent}`);
+    const file = join(agentHome, agent === "gemini-cli" ? "settings.json" : "hooks.json");
+    const item = (command: string) =>
+      agent === "cursor" ? { command } : { hooks: [{ type: "command", command }] };
+    const desired = item("echo managed");
+    const user = item("echo user");
+    const installed = {
+      [override ?? `x-hook-owner:${PROGRAM}`]: "defs",
+      ...desired,
+      ...(agent === "codex" ? {} : { [`${PROGRAM}Slot`]: 0 }),
+    };
+    const snapshot = JSON.stringify({ hooks: { [event]: [user, installed] } });
+    const definition = join(folder, "hooks.json");
+    write(definition, JSON.stringify({ hooks: { [event]: [desired] } }));
+    write(file, snapshot);
+    const id = `agentHooks/${agent}/defs/${event}/0`;
+    write(
+      join(at.state, "state.json"),
+      JSON.stringify({
+        version: 1,
+        sources: {},
+        skills: {},
+        entries: {
+          [id]: { file, key: `hooks.${event}`, source: "defs", hash: hashValue(installed) },
+        },
+      }),
+    );
+    const current = plan([
+      { ...local("defs", folder), files: { agentHooks: { [agent]: "hooks.json" } } },
+    ]);
+    current.root.agents = [agent];
+    const engine: SyncHost = {
+      ...host(() => current),
+      targets: async () => [{ dir: target, agents: [agent] }],
+      kinds: {
+        [agent]: {
+          home: () => agentHome,
+          agentHooks:
+            agent === "codex"
+              ? { style: "file", file: () => file }
+              : { style: "entries", file: () => file, format: "json" },
+        },
+      },
+    };
+
+    const kept = await sync(at, engine);
+    expect(kept.ok).toBe(true);
+    expect(kept.entries).toMatchObject({
+      added: [],
+      updated: [],
+      removed: [],
+      held: [],
+      review: [],
+    });
+    expect(readFileSync(file, "utf8")).toBe(snapshot);
+
+    write(definition, JSON.stringify({ hooks: {} }));
+    const pruned = await sync(at, engine);
+    expect(pruned.ok).toBe(true);
+    expect(pruned.entries).toMatchObject({ removed: [id], review: [] });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ hooks: { [event]: [user] } });
+  },
+);
+
 it("keeps surviving Codex hook groups unchanged when their source is unavailable", async () => {
   const folder = join(root, "definitions");
   const codexHome = join(home, ".codex");
@@ -1189,7 +1265,7 @@ it("keeps surviving Codex hook groups unchanged when their source is unavailable
     targets: async () => [{ dir: target, agents: ["codex"] }],
     kinds: { codex: { home: () => codexHome, agentHooks: { style: "file", file: () => file } } },
   };
-  const mark = { [PROGRAM]: "defs" };
+  const mark = { [`x-hook-owner:${PROGRAM}`]: "defs" };
   expect((await sync(places, engine)).ok).toBe(true);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
     hooks: { SessionStart: [user, { ...mark, ...first }, { ...mark, ...second }] },
