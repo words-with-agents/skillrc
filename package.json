@@ -1,6 +1,6 @@
 {
   "name": "skillrc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Write agent config files and sync skills, hooks and MCP servers from git, npm and local folders into every coding agent.",
   "keywords": [
     "agent-skills",
