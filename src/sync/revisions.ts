@@ -27,9 +27,9 @@ export interface SkillRevision {
 /**
  * The installed skills with their revisions, from a loaded state alone: it reads and writes
  * nothing, so a dry run's preview, which never saves state, is never shown as installed. A git
- * source's revision is the commit; an npm source's the package version, known for a skill only
- * while no update is held, since the source's version moves on past a held copy. Other sources
- * give none. A skill with local edits and no newer upstream is `current`: state alone cannot see it.
+ * source's revision is the skill's commit; an npm source's the version it was last applied from,
+ * which a retained copy keeps while the source's own moves on. A record saved without one, and
+ * the other kinds of source, give none. A skill with local edits and no newer upstream is `current`: state alone cannot see it.
  */
 export function skillRevisions(state: State): SkillRevision[] {
   const out: SkillRevision[] = [];
@@ -40,19 +40,19 @@ export function skillRevisions(state: State): SkillRevision[] {
     if (!source) continue;
     const pending = Object.hasOwn(source.pending, name) ? source.pending[name] : undefined;
     const copy = Object.hasOwn(source.skills, name) ? source.skills[name] : undefined;
-    const conflict =
+    const held =
       state.conflicts && Object.hasOwn(state.conflicts, name) ? state.conflicts[name] : undefined;
-    const installed =
-      source.kind === "git"
-        ? (copy?.commit ?? null)
-        : source.kind === "npm" && copy && !pending
-          ? (source.version ?? null)
-          : null;
+    // A conflict left in another source's copy of the name is not this skill's.
+    const conflict = held?.dir === record.dir ? held : undefined;
+    const sourceRevision = source.kind === "npm" ? source.version : source.commit;
+    const installed = (source.kind === "npm" ? copy?.version : copy?.commit) ?? null;
+    // A copy last applied before the source's latest fetch is not in that revision: upstream may
+    // have dropped it, so nothing says the newest upstream holds it.
     const upstream = pending
-      ? source.kind === "npm"
-        ? (source.version ?? null)
-        : (pending.commit ?? null)
-      : installed;
+      ? ((source.kind === "npm" ? pending.version : pending.commit) ?? null)
+      : installed !== null && installed === sourceRevision
+        ? installed
+        : null;
     out.push({
       name,
       source: { id: record.source, kind: source.kind },

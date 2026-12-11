@@ -401,6 +401,16 @@ function saveState(places: Places, state: State): void
 
 `loadState` reads `<state>/state.json`. A missing file, one that doesn't parse, or one another version wrote reads as empty. With `backupInvalid`, a bad file is copied to `<state>/backup` first, with a warning. `saveState` writes the whole state. `sweepJsonTemps(dir)` removes temporary files that a killed write left.
 
+### skillRevisions
+
+```ts
+function skillRevisions(state: State): SkillRevision[]
+```
+
+Each installed skill with its source (`id`, `kind`), a `status`, and its `installed` and `upstream` revision, from a loaded state alone: it reads and writes nothing, so a preview, which never saves state, is never shown as installed. `status` is `current`, `review` (an update waits for approval), `retained` (local edits keep an update out until `merge`) or `conflict` (a `merge` left markers in the copy the skill links to). A held update adds `pendingSince`, and a conflict the `conflicts` files.
+
+A revision is a git commit or an npm version, recorded for the skill when an update is applied, so a copy kept while upstream moved on keeps its old one. It is `null` when nothing proves it: other kinds of source, and a record saved before versions were kept. `upstream` is the held update's revision, or the installed one while the source's latest fetch applied it; it is `null` for a copy the latest fetch did not apply, such as one upstream dropped, since nothing says upstream still has it. A local edit with no newer upstream shows as `current`: state alone cannot see it.
+
 ### Forks and merges
 
 | Function | What it does |

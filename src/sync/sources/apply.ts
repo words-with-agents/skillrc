@@ -258,6 +258,8 @@ interface ApplyRun {
   /** Updates wait for approval instead of being applied. */
   review: boolean;
   commit: string | undefined;
+  /** The npm package version being applied. */
+  version: string | undefined;
   /** Skills with local edits, with the files. */
   edited: Map<string, string[]>;
   /** Updates held back, by skill. */
@@ -273,6 +275,7 @@ const installedRecord = (
   hashes,
   path,
   ...(source.kind === "git" ? { commit: run.commit ?? null } : {}),
+  ...(run.version ? { version: run.version } : {}),
 });
 
 function holdVendored(
@@ -307,6 +310,7 @@ function holdVendored(
       reason,
       since,
       ...(from && run.commit ? { path, commit: run.commit, tree: treeKey(incoming) } : {}),
+      ...(from && run.version ? { version: run.version, tree: treeKey(incoming) } : {}),
     };
   run.pending.set(name, { skill: name, reason, files });
 }
@@ -521,6 +525,7 @@ export function applyVendored(
     firstRun,
     earlier,
     commit,
+    version,
     heldBack = new Set(),
     reviewRemovals,
   }: {
@@ -533,6 +538,7 @@ export function applyVendored(
      */
     earlier: ReadonlyMap<string, Hashes>;
     commit?: string;
+    version?: string;
     /** Skills upstream still has but whose download was refused: their copy stays as it is. */
     heldBack?: ReadonlySet<string>;
     reviewRemovals?: ReadonlySet<string>;
@@ -542,6 +548,7 @@ export function applyVendored(
     write: !ctx.dryRun,
     review: source.update === "review" && !ctx.apply,
     commit,
+    version,
     edited: new Map(out.edited.map((entry) => [entry.skill, entry.files])),
     pending: new Map(),
   };

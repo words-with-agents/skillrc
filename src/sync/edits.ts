@@ -15,7 +15,7 @@ import {
   type PlanEdit,
   type Source,
 } from "./plan.ts";
-import { pendingGitBase, storePaths } from "./sources.ts";
+import { pendingGitBase, pendingNpmVersion, storePaths } from "./sources.ts";
 import { loadState, saveState, type State } from "./state.ts";
 import { checkForks, forkBase, forkLines, forkUpstream, gitFork } from "./edits/forks.ts";
 import {
@@ -245,6 +245,7 @@ export async function mergeSkill(
     ...records.skills[key],
     hashes,
     ...(source.kind === "git" ? { path: pending?.path, commit: pending?.commit ?? null } : {}),
+    ...(source.kind === "npm" ? { version: pendingNpmVersion(records.pending[key], hashes) } : {}),
   };
   rmSync(store.upstream, { recursive: true, force: true });
   delete records.pending[key];
