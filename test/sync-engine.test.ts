@@ -31,6 +31,8 @@ import {
   type Plan,
   type PlanEdit,
   type Source,
+  loadState,
+  skillRevisions,
   sync,
   type SyncHost,
   withSyncLock,
@@ -961,6 +963,117 @@ describe("the sync engine under another program's name", () => {
     );
     expect(changes[1]).toEqual({ key: "tool", base: vendor.head() });
     expect(calls).toEqual(["check", "save", "check", "save"]);
+  });
+});
+
+describe("skill revisions", () => {
+  const five = (line2: string, line5: string) =>
+    skillMd("tool", "one", line2, "three", "four", line5);
+
+  it("shows two profiles every skill, catches up offline across three revisions and keeps an edit pending", async () => {
+    const vendor = upstream("vendor", {
+      "skills/tool/SKILL.md": five("two", "five"),
+      "skills/other/SKILL.md": skillMd("other", "other body"),
+    });
+    const current = plan([vendored("vendor", vendor.url)]);
+    const a = vendor.head();
+    const engine = host(() => current);
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "other", status: "current", installed: a, upstream: a },
+      { name: "tool", status: "current", installed: a, upstream: a },
+    ]);
+
+    // A second profile with its own state and folder gets every skill, not a subset.
+    const second: Places = Object.freeze({
+      program: PROGRAM,
+      state: join(root, "state2"),
+      config: join(root, "config2"),
+    });
+    const target2 = join(home, ".fake2", "skills");
+    mkdirSync(target2, { recursive: true });
+    const engine2: SyncHost = {
+      ...engine,
+      targets: async () => [{ dir: target2, agents: ["fake"] }],
+    };
+    await sync(second, engine2);
+    expect(readdirSync(target2).filter((name) => !name.startsWith("."))).toEqual(["other", "tool"]);
+
+    // Profile one edits tool, then upstream moves twice (b, c).
+    const live = join(places.state, "store", "vendor", "live", "tool", "SKILL.md");
+    write(live, five("TWO (mine)", "five"));
+    vendor.commit({ "skills/tool/SKILL.md": five("two", "FIVE (b)") });
+    vendor.commit({
+      "skills/tool/SKILL.md": five("two", "FIVE (c)"),
+      "skills/other/SKILL.md": skillMd("other", "other body c"),
+    });
+    const c = vendor.head();
+
+    // Offline neither moves, and looking changes nothing.
+    await sync(places, engine, { offline: true });
+    const stateFile = readFileSync(join(places.state, "state.json"), "utf8");
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "other", installed: a },
+      { name: "tool", installed: a },
+    ]);
+
+    // A dry run is a preview: state is as it was, and nothing shows as installed.
+    await sync(places, engine, { dryRun: true });
+    expect(readFileSync(join(places.state, "state.json"), "utf8")).toBe(stateFile);
+
+    await sync(places, engine);
+    const views = skillRevisions(loadState(places));
+    expect(views).toMatchObject([
+      { name: "other", status: "current", installed: c, upstream: c },
+      { name: "tool", status: "retained", installed: a, upstream: c },
+    ]);
+    expect(views[1]?.pendingSince).toEqual(expect.any(String));
+    expect(JSON.stringify(views)).not.toContain(root);
+    expect(skillRevisions(loadState(places))).toEqual(views);
+
+    // The clean profile jumps a, b, c in one sync.
+    await sync(second, engine2);
+    expect(skillRevisions(loadState(second))).toMatchObject([
+      { name: "other", status: "current", installed: c },
+      { name: "tool", status: "current", installed: c, upstream: c },
+    ]);
+
+    // merge brings the non-overlapping upstream change in and keeps the edit.
+    const merged = await mergeSkill(places, current, "tool", { editForks: recorder().editForks });
+    expect(merged.conflicts).toEqual([]);
+    expect(readFileSync(live, "utf8")).toBe(five("TWO (mine)", "FIVE (c)"));
+    expect(skillRevisions(loadState(places))[1]).toMatchObject({
+      name: "tool",
+      status: "current",
+      installed: c,
+      upstream: c,
+    });
+  });
+
+  it("tells a real conflict from a held update", async () => {
+    const vendor = upstream("vendor", { "skills/tool/SKILL.md": five("two", "five") });
+    const current = plan([vendored("vendor", vendor.url)]);
+    const engine = host(() => current);
+    await sync(places, engine);
+    const a = vendor.head();
+    write(
+      join(places.state, "store", "vendor", "live", "tool", "SKILL.md"),
+      five("two", "FIVE (mine)"),
+    );
+    vendor.commit({ "skills/tool/SKILL.md": five("two", "FIVE (theirs)") });
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({
+      status: "retained",
+      installed: a,
+    });
+
+    const merged = await mergeSkill(places, current, "tool", { editForks: recorder().editForks });
+    expect(merged.conflicts).toEqual(["SKILL.md"]);
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({
+      status: "conflict",
+      installed: vendor.head(),
+      conflicts: ["SKILL.md"],
+    });
   });
 });
 
