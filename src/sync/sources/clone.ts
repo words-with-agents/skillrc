@@ -83,7 +83,7 @@ export async function syncClone(
       await nameClashes(ctx.places, source, dir, out.warnings, true);
       out.status = "installed";
       out.to = await gitOut(["rev-parse", "HEAD"], dir);
-      out.changed = (await gitOut(["ls-files", "-z"], dir)).split("\0").filter(Boolean);
+      out.changed = await gitFiles(["ls-files", "-z"], dir);
     } catch (error) {
       out.status = "error";
       out.error = errorMessage(error);
@@ -94,8 +94,7 @@ export async function syncClone(
       const before = await gitOut(["rev-parse", "HEAD"], dir);
       out.from = before;
       out.to = before;
-      if (!state.commit)
-        out.changed = (await gitOut(["ls-files", "-z"], dir)).split("\0").filter(Boolean);
+      if (!state.commit) out.changed = await gitFiles(["ls-files", "-z"], dir);
       const clashes = await nameClashes(ctx.places, source, dir, out.warnings, !ctx.dryRun);
       if (ctx.offline) out.status = "offline";
       else await updateClone(source, dir, before, ctx, out, clashes);
@@ -245,9 +244,37 @@ async function updatePinned(
     out.error = `${gitUrl(source.git)} has no branch, tag or commit ${ref}`;
     return;
   }
-  const incoming = (await gitOut(["diff", "--name-only", "-z", "HEAD", commit], dir))
-    .split("\0")
-    .filter(Boolean);
+  await moveClone(source, dir, commit, MOVES.pinned, ctx, out, clashes);
+}
+
+/** How a working clone moves: a pinned one checks its commit out, a branch fast-forwards. */
+const MOVES = {
+  pinned: {
+    git: ["checkout", "--quiet", "--detach"],
+    edited: "local edits touch files that differ at the pinned commit",
+    failed: "git checkout failed",
+  },
+  upstream: {
+    git: ["merge", "--ff-only", "--quiet"],
+    edited: "local edits touch files that changed upstream",
+    failed: "git merge --ff-only failed",
+  },
+} as const;
+
+/**
+ * Moves a working clone from HEAD to `commit`. A source under review only lists the incoming
+ * files, and local edits to any of them hold the clone where it is.
+ */
+async function moveClone(
+  source: CloneSource,
+  dir: string,
+  commit: string,
+  move: (typeof MOVES)[keyof typeof MOVES],
+  ctx: SourceContext,
+  out: SourceResult,
+  clashes: Clashes,
+) {
+  const incoming = await gitFiles(["diff", "--name-only", "-z", "HEAD", commit], dir);
   if (source.update === "review" && !ctx.apply) {
     out.status = "review";
     out.pending = [{ skill: "*", reason: "review", files: incoming }];
@@ -257,23 +284,26 @@ async function updatePinned(
   const overlap = incoming.filter((file) => dirty.has(file));
   if (overlap.length > 0) {
     out.status = "held";
-    out.held = {
-      reason: "local edits touch files that differ at the pinned commit",
-      files: overlap,
-    };
+    out.held = { reason: move.edited, files: overlap };
     return;
   }
-  let moved = await git(["checkout", "--quiet", "--detach", commit], { cwd: dir, allowFail: true });
+  let moved = await git([...move.git, commit], { cwd: dir, allowFail: true });
+  // git refuses to overwrite a file it sees as changed, and it sees a name clash that way.
   if (moved.code !== 0 && incoming.some((file) => clashes.has(file)))
     moved = await moveAroundClashes(dir, commit, incoming, clashes);
   if (moved.code !== 0) {
     out.status = "held";
-    out.held = { reason: moved.stderr.trim() || "git checkout failed", files: [] };
+    out.held = { reason: moved.stderr.trim() || move.failed, files: [] };
     return;
   }
   out.status = "updated";
   out.to = commit;
   out.changed = [...new Set([...out.changed, ...incoming])];
+}
+
+/** The paths a `-z` git command lists. */
+async function gitFiles(args: string[], dir: string): Promise<string[]> {
+  return (await gitOut(args, dir)).split("\0").filter(Boolean);
 }
 
 async function fetchAllUsesOnlyUpstream(dir: string, remote: string): Promise<boolean> {
@@ -413,9 +443,6 @@ async function updateClone(
     }
   }
   if (!behind) return;
-  const incoming = (await gitOut(["diff", "--name-only", "-z", "HEAD", "@{u}"], dir))
-    .split("\0")
-    .filter(Boolean);
   if (ahead) {
     out.status = "held";
     out.held = {
@@ -424,42 +451,15 @@ async function updateClone(
     };
     return;
   }
-  if (source.update === "review" && !ctx.apply) {
-    out.status = "review";
-    out.pending = [{ skill: "*", reason: "review", files: incoming }];
-    return;
-  }
-  const dirty = await localEdits(dir, clashes);
-  const overlap = incoming.filter((file) => dirty.has(file));
-  if (overlap.length > 0) {
-    out.status = "held";
-    out.held = { reason: "local edits touch files that changed upstream", files: overlap };
-    return;
-  }
-  let merged = await git(["merge", "--ff-only", "--quiet", "@{u}"], { cwd: dir, allowFail: true });
-  // git refuses to overwrite a file it sees as changed, and it sees a name clash that way.
-  if (merged.code !== 0 && incoming.some((file) => clashes.has(file)))
-    merged = await moveAroundClashes(
-      dir,
-      await gitOut(["rev-parse", "@{u}"], dir),
-      incoming,
-      clashes,
-    );
-  if (merged.code !== 0) {
-    out.status = "held";
-    out.held = { reason: merged.stderr.trim() || "git merge --ff-only failed", files: [] };
-    return;
-  }
-  out.status = "updated";
-  out.to = await gitOut(["rev-parse", "HEAD"], dir);
-  out.changed = [
-    ...new Set([
-      ...out.changed,
-      ...(await gitOut(["diff", "--name-only", "-z", before, out.to], dir))
-        .split("\0")
-        .filter(Boolean),
-    ]),
-  ];
+  await moveClone(
+    source,
+    dir,
+    await gitOut(["rev-parse", "@{u}"], dir),
+    MOVES.upstream,
+    ctx,
+    out,
+    clashes,
+  );
 }
 
 /** A `/`-separated path as macOS and Windows compare it. */
@@ -548,7 +548,7 @@ async function moveAroundClashes(
 ) {
   const reset = await git(["reset", "--quiet", "--mixed", commit], { cwd: dir, allowFail: true });
   if (reset.code !== 0) return reset;
-  const tracked = new Set((await gitOut(["ls-files", "-z"], dir)).split("\0").filter(Boolean));
+  const tracked = new Set(await gitFiles(["ls-files", "-z"], dir));
   const trackedKeys = new Set([...tracked].map(foldedPath));
   for (const file of incoming)
     // A removed path that shares its file with a tracked one on this disk stays.
