@@ -44,13 +44,23 @@ export function skillRevisions(state: State): SkillRevision[] {
       state.conflicts && Object.hasOwn(state.conflicts, name) ? state.conflicts[name] : undefined;
     // A conflict left in another source's copy of the name is not this skill's.
     const conflict = held?.dir === record.dir ? held : undefined;
-    const sourceRevision = source.kind === "npm" ? source.version : source.commit;
-    const installed = (source.kind === "npm" ? copy?.version : copy?.commit) ?? null;
+    const installed =
+      (source.kind === "npm" ? copy?.version : source.kind === "git" ? copy?.commit : null) ?? null;
+    const matchesSource =
+      source.kind === "npm"
+        ? !!copy?.npmPackageKey &&
+          copy.npmPackageKey === source.npmPackageKey &&
+          installed === source.version
+        : source.kind === "git" && installed === source.commit;
     // A copy last applied before the source's latest fetch is not in that revision: upstream may
     // have dropped it, so nothing says the newest upstream holds it.
     const upstream = pending
-      ? ((source.kind === "npm" ? pending.version : pending.commit) ?? null)
-      : installed !== null && installed === sourceRevision
+      ? ((source.kind === "npm"
+          ? pending.version
+          : source.kind === "git"
+            ? pending.commit
+            : null) ?? null)
+      : matchesSource
         ? installed
         : null;
     out.push({

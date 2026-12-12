@@ -1089,6 +1089,8 @@ describe("skill revisions", () => {
 });
 
 describe("skill revisions from npm", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   const base = "https://registry.example";
   const npm = (update: "auto" | "review" = "auto"): NpmSource => ({
     kind: "npm",
@@ -1103,29 +1105,29 @@ describe("skill revisions from npm", () => {
   const body = (name: string, ...lines: string[]) => skillMd(name, "one", "two", "three", ...lines);
 
   /** A registry whose latest version is `serve`d from tarballs `publish` made. */
-  function registry() {
+  function registry(packageName = "pkgs") {
     const tarballs = new Map<string, { bytes: Uint8Array; integrity: string }>();
     let latest = "";
     vi.stubGlobal("fetch", async (input: string) => {
-      if (input === `${base}/pkgs`)
+      if (input === `${base}/${packageName}`)
         return Response.json({
           "dist-tags": { latest },
           versions: Object.fromEntries(
             [...tarballs].map(([version, { integrity }]) => [
               version,
-              { dist: { tarball: `${base}/${version}.tgz`, integrity } },
+              { dist: { tarball: `${base}/${packageName}/${version}.tgz`, integrity } },
             ]),
           ),
         });
-      const tarball = tarballs.get(input.slice(base.length + 1, -4));
+      const tarball = tarballs.get(input.slice(`${base}/${packageName}/`.length, -4));
       return tarball ? new Response(tarball.bytes) : new Response(null, { status: 404 });
     });
     return {
       publish(version: string, skills: Record<string, string>) {
-        const dir = join(root, "npm", version);
+        const dir = join(root, "npm", packageName, version);
         for (const [name, text] of Object.entries(skills))
           write(join(dir, "package", "skills", name, "SKILL.md"), text);
-        write(join(dir, "package", "package.json"), JSON.stringify({ name: "pkgs", version }));
+        write(join(dir, "package", "package.json"), JSON.stringify({ name: packageName, version }));
         const file = join(dir, "p.tgz");
         create({ cwd: dir, file, gzip: true, sync: true }, ["package"]);
         const bytes = new Uint8Array(readFileSync(file));
@@ -1170,6 +1172,50 @@ describe("skill revisions from npm", () => {
     writeFileSync(file, JSON.stringify(old));
     expect(skillRevisions(loadState(places)).map((view) => view.installed)).toEqual([null, null]);
   });
+
+  it("does not infer upstream for a retained skill when the replacement package has the same version", async () => {
+    registry().publish("1.0.0", { a: body("a"), b: body("b", "original") });
+    let current = plan([npm()]);
+    const engine = host(() => current);
+    expect((await sync(places, engine)).ok).toBe(true);
+    write(live("a"), body("a", "mine"));
+
+    registry("replacement").publish("1.0.0", { b: body("b", "replacement") });
+    current = plan([{ ...npm(), npm: "replacement" }]);
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(readFileSync(live("a"), "utf8")).toBe(body("a", "mine"));
+    expect(readFileSync(live("b"), "utf8")).toBe(body("b", "replacement"));
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "a", installed: "1.0.0", upstream: null },
+      { name: "b", installed: "1.0.0", upstream: "1.0.0" },
+    ]);
+  });
+
+  it.each([true, false])(
+    "recovers an npm publication offline (receipt present: %s)",
+    async (hasReceipt) => {
+      const npmRegistry = registry();
+      npmRegistry.publish("1.0.0", { a: body("a", "original") });
+      const engine = host(() => plan([npm()]));
+      const file = join(places.state, "state.json");
+      expect((await sync(places, engine)).ok).toBe(true);
+      const checkpoint = readFileSync(file);
+
+      npmRegistry.publish("2.0.0", { a: body("a", "updated") });
+      expect((await sync(places, engine)).ok).toBe(true);
+      writeFileSync(file, checkpoint);
+      if (!hasReceipt)
+        rmSync(join(places.state, "store", "pkg", "publication-paths", "a"), { recursive: true });
+
+      const report = await sync(places, engine, { offline: true });
+      expect(report.ok).toBe(true);
+      expect(report.edited).toEqual([]);
+      expect(readFileSync(live("a"), "utf8")).toBe(body("a", "updated"));
+      expect(skillRevisions(loadState(places))).toMatchObject([
+        { name: "a", installed: hasReceipt ? "2.0.0" : null, upstream: null },
+      ]);
+    },
+  );
 
   it("holds the installed version while an update waits, and moves it on merge", async () => {
     const npmRegistry = registry();

@@ -30,6 +30,7 @@ export interface InstalledCopy {
   commit?: string | null;
   /** npm package version the copy was last applied from; none for a copy saved before this. */
   version?: string;
+  npmPackageKey?: string;
 }
 
 export interface PendingUpdate {
@@ -40,6 +41,7 @@ export interface PendingUpdate {
   commit?: string;
   /** npm package version of the held update. */
   version?: string;
+  npmPackageKey?: string;
   tree?: string;
 }
 
@@ -412,7 +414,7 @@ function installedCopy(record: unknown): InstalledCopy | undefined {
   }
   return {
     hashes,
-    ...strings(record, "path", "commit", "version"),
+    ...strings(record, "path", "commit", "version", "npmPackageKey"),
     ...(record.commit === null ? { commit: null } : {}),
   };
 }
@@ -423,7 +425,7 @@ function pendingUpdate(record: unknown): PendingUpdate | undefined {
   return {
     reason: record.reason,
     since: text(record.since) ?? new Date(0).toISOString(),
-    ...strings(record, "path", "commit", "version", "tree"),
+    ...strings(record, "path", "commit", "version", "npmPackageKey", "tree"),
   };
 }
 
