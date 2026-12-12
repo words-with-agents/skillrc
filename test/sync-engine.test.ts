@@ -210,6 +210,43 @@ function recorder() {
 }
 
 describe("the sync engine under another program's name", () => {
+  it.each([false, true])(
+    "reports the working clone's actual commit (squash: %s)",
+    async (squash) => {
+      const file = "skills/note/SKILL.md";
+      const remote = upstream("clone", { [file]: skillMd("note", "before") });
+      const dir = join(root, "working");
+      const engine = host(() =>
+        plan([
+          {
+            kind: "clone",
+            id: "working",
+            git: remote.url,
+            path: dir,
+            update: "auto",
+            origin: planFile,
+          },
+        ]),
+      );
+      const installed = await sync(places, engine);
+      expect(installed.sources[0]).toMatchObject({ status: "installed", to: remote.head() });
+      const before = remote.head();
+      if (squash) git(dir, "config", "branch.main.mergeOptions", "--squash");
+      remote.commit({ [file]: skillMd("note", "after") });
+
+      const report = await sync(places, engine);
+
+      const expected = squash ? before : remote.head();
+      expect(git(dir, "rev-parse", "HEAD")).toBe(expected);
+      expect(report.sources[0]).toMatchObject({
+        from: before,
+        to: expected,
+        changed: squash ? [] : [file],
+      });
+      expect(loadState(places).sources.working?.commit).toBe(expected);
+    },
+  );
+
   it("links a local folder's skill, names the program, and runs the plan's hooks", async () => {
     const folder = join(root, "mine");
     write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));

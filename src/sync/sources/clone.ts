@@ -244,7 +244,7 @@ async function updatePinned(
     out.error = `${gitUrl(source.git)} has no branch, tag or commit ${ref}`;
     return;
   }
-  await moveClone(source, dir, commit, MOVES.pinned, ctx, out, clashes);
+  await moveClone(source, dir, before, commit, MOVES.pinned, ctx, out, clashes);
 }
 
 /** How a working clone moves: a pinned one checks its commit out, a branch fast-forwards. */
@@ -268,13 +268,14 @@ const MOVES = {
 async function moveClone(
   source: CloneSource,
   dir: string,
+  before: string,
   commit: string,
   move: (typeof MOVES)[keyof typeof MOVES],
   ctx: SourceContext,
   out: SourceResult,
   clashes: Clashes,
 ) {
-  const incoming = await gitFiles(["diff", "--name-only", "-z", "HEAD", commit], dir);
+  const incoming = await gitFiles(["diff", "--name-only", "-z", before, commit], dir);
   if (source.update === "review" && !ctx.apply) {
     out.status = "review";
     out.pending = [{ skill: "*", reason: "review", files: incoming }];
@@ -297,11 +298,15 @@ async function moveClone(
     return;
   }
   out.status = "updated";
-  out.to = commit;
-  out.changed = [...new Set([...out.changed, ...incoming])];
+  out.to = move === MOVES.upstream ? await gitOut(["rev-parse", "HEAD"], dir) : commit;
+  if (out.to === before) return;
+  const changed =
+    out.to === commit
+      ? incoming
+      : await gitFiles(["diff", "--name-only", "-z", before, out.to], dir);
+  out.changed = [...new Set([...out.changed, ...changed])];
 }
 
-/** The paths a `-z` git command lists. */
 async function gitFiles(args: string[], dir: string): Promise<string[]> {
   return (await gitOut(args, dir)).split("\0").filter(Boolean);
 }
@@ -454,6 +459,7 @@ async function updateClone(
   await moveClone(
     source,
     dir,
+    before,
     await gitOut(["rev-parse", "@{u}"], dir),
     MOVES.upstream,
     ctx,
