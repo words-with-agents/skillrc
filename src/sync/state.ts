@@ -28,6 +28,9 @@ export interface InstalledCopy {
   /** Folder of the skill inside its source, when the source has a tree. */
   path?: string;
   commit?: string | null;
+  /** npm package version the copy was last applied from; none for a copy saved before this. */
+  version?: string;
+  npmPackageKey?: string;
 }
 
 export interface PendingUpdate {
@@ -36,6 +39,9 @@ export interface PendingUpdate {
   since: string;
   path?: string;
   commit?: string;
+  /** npm package version of the held update. */
+  version?: string;
+  npmPackageKey?: string;
   tree?: string;
 }
 
@@ -408,7 +414,7 @@ function installedCopy(record: unknown): InstalledCopy | undefined {
   }
   return {
     hashes,
-    ...strings(record, "path", "commit"),
+    ...strings(record, "path", "commit", "version", "npmPackageKey"),
     ...(record.commit === null ? { commit: null } : {}),
   };
 }
@@ -419,7 +425,7 @@ function pendingUpdate(record: unknown): PendingUpdate | undefined {
   return {
     reason: record.reason,
     since: text(record.since) ?? new Date(0).toISOString(),
-    ...strings(record, "path", "commit", "tree"),
+    ...strings(record, "path", "commit", "version", "npmPackageKey", "tree"),
   };
 }
 

@@ -1,6 +1,7 @@
 // The sync engine on its own, through its barrel: a hand-built Plan and a SyncHost of a program
 // that is not fleetrc. Every folder it touches, HOME and git's config included, is a temp one.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, {
   chmodSync,
   existsSync,
@@ -19,6 +20,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { create } from "tar";
 import { hashValue, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -27,10 +29,13 @@ import {
   type GitSource,
   type Hook,
   type LocalSource,
+  type NpmSource,
   mergeSkill,
   type Plan,
   type PlanEdit,
   type Source,
+  loadState,
+  skillRevisions,
   sync,
   type SyncHost,
   withSyncLock,
@@ -961,6 +966,280 @@ describe("the sync engine under another program's name", () => {
     );
     expect(changes[1]).toEqual({ key: "tool", base: vendor.head() });
     expect(calls).toEqual(["check", "save", "check", "save"]);
+  });
+});
+
+describe("skill revisions", () => {
+  const five = (line2: string, line5: string) =>
+    skillMd("tool", "one", line2, "three", "four", line5);
+
+  it("shows two profiles every skill, catches up offline across three revisions and keeps an edit pending", async () => {
+    const vendor = upstream("vendor", {
+      "skills/tool/SKILL.md": five("two", "five"),
+      "skills/other/SKILL.md": skillMd("other", "other body"),
+    });
+    const current = plan([vendored("vendor", vendor.url)]);
+    const a = vendor.head();
+    const engine = host(() => current);
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "other", status: "current", installed: a, upstream: a },
+      { name: "tool", status: "current", installed: a, upstream: a },
+    ]);
+
+    // A second profile with its own state and folder gets every skill, not a subset.
+    const second: Places = Object.freeze({
+      program: PROGRAM,
+      state: join(root, "state2"),
+      config: join(root, "config2"),
+    });
+    const target2 = join(home, ".fake2", "skills");
+    mkdirSync(target2, { recursive: true });
+    const engine2: SyncHost = {
+      ...engine,
+      targets: async () => [{ dir: target2, agents: ["fake"] }],
+    };
+    await sync(second, engine2);
+    expect(readdirSync(target2).filter((name) => !name.startsWith("."))).toEqual(["other", "tool"]);
+
+    // Profile one edits tool, then upstream moves twice (b, c).
+    const live = join(places.state, "store", "vendor", "live", "tool", "SKILL.md");
+    write(live, five("TWO (mine)", "five"));
+    vendor.commit({ "skills/tool/SKILL.md": five("two", "FIVE (b)") });
+    vendor.commit({
+      "skills/tool/SKILL.md": five("two", "FIVE (c)"),
+      "skills/other/SKILL.md": skillMd("other", "other body c"),
+    });
+    const c = vendor.head();
+
+    // Offline neither moves, and looking changes nothing.
+    await sync(places, engine, { offline: true });
+    const stateFile = readFileSync(join(places.state, "state.json"), "utf8");
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "other", installed: a },
+      { name: "tool", installed: a },
+    ]);
+
+    // A dry run is a preview: state is as it was, and nothing shows as installed.
+    await sync(places, engine, { dryRun: true });
+    expect(readFileSync(join(places.state, "state.json"), "utf8")).toBe(stateFile);
+
+    await sync(places, engine);
+    const views = skillRevisions(loadState(places));
+    expect(views).toMatchObject([
+      { name: "other", status: "current", installed: c, upstream: c },
+      { name: "tool", status: "retained", installed: a, upstream: c },
+    ]);
+    expect(views[1]?.pendingSince).toEqual(expect.any(String));
+    expect(JSON.stringify(views)).not.toContain(root);
+    expect(skillRevisions(loadState(places))).toEqual(views);
+
+    // The clean profile jumps a, b, c in one sync.
+    await sync(second, engine2);
+    expect(skillRevisions(loadState(second))).toMatchObject([
+      { name: "other", status: "current", installed: c },
+      { name: "tool", status: "current", installed: c, upstream: c },
+    ]);
+
+    // merge brings the non-overlapping upstream change in and keeps the edit.
+    const merged = await mergeSkill(places, current, "tool", { editForks: recorder().editForks });
+    expect(merged.conflicts).toEqual([]);
+    expect(readFileSync(live, "utf8")).toBe(five("TWO (mine)", "FIVE (c)"));
+    expect(skillRevisions(loadState(places))[1]).toMatchObject({
+      name: "tool",
+      status: "current",
+      installed: c,
+      upstream: c,
+    });
+  });
+
+  it("tells a real conflict from a held update", async () => {
+    const vendor = upstream("vendor", { "skills/tool/SKILL.md": five("two", "five") });
+    const current = plan([vendored("vendor", vendor.url)]);
+    const engine = host(() => current);
+    await sync(places, engine);
+    const a = vendor.head();
+    write(
+      join(places.state, "store", "vendor", "live", "tool", "SKILL.md"),
+      five("two", "FIVE (mine)"),
+    );
+    vendor.commit({ "skills/tool/SKILL.md": five("two", "FIVE (theirs)") });
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({
+      status: "retained",
+      installed: a,
+    });
+
+    const merged = await mergeSkill(places, current, "tool", { editForks: recorder().editForks });
+    expect(merged.conflicts).toEqual(["SKILL.md"]);
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({
+      status: "conflict",
+      installed: vendor.head(),
+      conflicts: ["SKILL.md"],
+    });
+
+    // A conflict left in a copy the skill no longer links to is another copy's.
+    const file = join(places.state, "state.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.conflicts.tool.dir = join(root, "stale", "tool");
+    writeFileSync(file, JSON.stringify(saved));
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({ status: "current" });
+    expect(skillRevisions(loadState(places))[0]).not.toHaveProperty("conflicts");
+  });
+});
+
+describe("skill revisions from npm", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const base = "https://registry.example";
+  const npm = (update: "auto" | "review" = "auto"): NpmSource => ({
+    kind: "npm",
+    id: "pkg",
+    npm: "pkgs",
+    registry: base,
+    sendToken: false,
+    skills: "skills/*",
+    update,
+    origin: planFile,
+  });
+  const body = (name: string, ...lines: string[]) => skillMd(name, "one", "two", "three", ...lines);
+
+  /** A registry whose latest version is `serve`d from tarballs `publish` made. */
+  function registry(packageName = "pkgs") {
+    const tarballs = new Map<string, { bytes: Uint8Array; integrity: string }>();
+    let latest = "";
+    vi.stubGlobal("fetch", async (input: string) => {
+      if (input === `${base}/${packageName}`)
+        return Response.json({
+          "dist-tags": { latest },
+          versions: Object.fromEntries(
+            [...tarballs].map(([version, { integrity }]) => [
+              version,
+              { dist: { tarball: `${base}/${packageName}/${version}.tgz`, integrity } },
+            ]),
+          ),
+        });
+      const tarball = tarballs.get(input.slice(`${base}/${packageName}/`.length, -4));
+      return tarball ? new Response(tarball.bytes) : new Response(null, { status: 404 });
+    });
+    return {
+      publish(version: string, skills: Record<string, string>) {
+        const dir = join(root, "npm", packageName, version);
+        for (const [name, text] of Object.entries(skills))
+          write(join(dir, "package", "skills", name, "SKILL.md"), text);
+        write(join(dir, "package", "package.json"), JSON.stringify({ name: packageName, version }));
+        const file = join(dir, "p.tgz");
+        create({ cwd: dir, file, gzip: true, sync: true }, ["package"]);
+        const bytes = new Uint8Array(readFileSync(file));
+        const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+        tarballs.set(version, { bytes, integrity });
+        latest = version;
+      },
+    };
+  }
+  const live = (name: string) => join(places.state, "store", "pkg", "live", name, "SKILL.md");
+
+  it("does not say a locally edited skill dropped from the package is installed at the new version", async () => {
+    const npmRegistry = registry();
+    npmRegistry.publish("1.0.0", { a: body("a"), b: body("b", "b1") });
+    const current = plan([npm()]);
+    const engine = host(() => current);
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "a", installed: "1.0.0", upstream: "1.0.0" },
+      { name: "b", installed: "1.0.0", upstream: "1.0.0" },
+    ]);
+
+    write(live("a"), body("a", "mine"));
+    npmRegistry.publish("2.0.0", { b: body("b", "b2") });
+    const report = await sync(places, engine);
+    expect(readFileSync(live("a"), "utf8")).toBe(body("a", "mine"));
+    expect(report.pending).toEqual([]);
+
+    const views = skillRevisions(loadState(places));
+    expect(views).toMatchObject([
+      { name: "a", status: "current", installed: "1.0.0", upstream: null },
+      { name: "b", status: "current", installed: "2.0.0", upstream: "2.0.0" },
+    ]);
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))).toEqual(views);
+
+    // A state saved before versions were kept proves nothing about the copy.
+    const file = join(places.state, "state.json");
+    const old = JSON.parse(readFileSync(file, "utf8"));
+    for (const copy of Object.values<{ version?: string }>(old.sources.pkg.skills))
+      delete copy.version;
+    writeFileSync(file, JSON.stringify(old));
+    expect(skillRevisions(loadState(places)).map((view) => view.installed)).toEqual([null, null]);
+  });
+
+  it("does not infer upstream for a retained skill when the replacement package has the same version", async () => {
+    registry().publish("1.0.0", { a: body("a"), b: body("b", "original") });
+    let current = plan([npm()]);
+    const engine = host(() => current);
+    expect((await sync(places, engine)).ok).toBe(true);
+    write(live("a"), body("a", "mine"));
+
+    registry("replacement").publish("1.0.0", { b: body("b", "replacement") });
+    current = plan([{ ...npm(), npm: "replacement" }]);
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(readFileSync(live("a"), "utf8")).toBe(body("a", "mine"));
+    expect(readFileSync(live("b"), "utf8")).toBe(body("b", "replacement"));
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "a", installed: "1.0.0", upstream: null },
+      { name: "b", installed: "1.0.0", upstream: "1.0.0" },
+    ]);
+  });
+
+  it.each([true, false])(
+    "recovers an npm publication offline (receipt present: %s)",
+    async (hasReceipt) => {
+      const npmRegistry = registry();
+      npmRegistry.publish("1.0.0", { a: body("a", "original") });
+      const engine = host(() => plan([npm()]));
+      const file = join(places.state, "state.json");
+      expect((await sync(places, engine)).ok).toBe(true);
+      const checkpoint = readFileSync(file);
+
+      npmRegistry.publish("2.0.0", { a: body("a", "updated") });
+      expect((await sync(places, engine)).ok).toBe(true);
+      writeFileSync(file, checkpoint);
+      if (!hasReceipt)
+        rmSync(join(places.state, "store", "pkg", "publication-paths", "a"), { recursive: true });
+
+      const report = await sync(places, engine, { offline: true });
+      expect(report.ok).toBe(true);
+      expect(report.edited).toEqual([]);
+      expect(readFileSync(live("a"), "utf8")).toBe(body("a", "updated"));
+      expect(skillRevisions(loadState(places))).toMatchObject([
+        { name: "a", installed: hasReceipt ? "2.0.0" : null, upstream: null },
+      ]);
+    },
+  );
+
+  it("holds the installed version while an update waits, and moves it on merge", async () => {
+    const npmRegistry = registry();
+    npmRegistry.publish("1.0.0", { a: body("a", "x"), b: body("b", "x") });
+    const current = plan([npm("review")]);
+    const engine = host(() => current);
+    await sync(places, engine);
+    write(live("a"), skillMd("a", "ONE (mine)", "two", "three", "x"));
+    npmRegistry.publish("2.0.0", { a: body("a", "x", "y"), b: body("b", "x", "y") });
+    npmRegistry.publish("3.0.0", { a: body("a", "x", "z"), b: body("b", "x", "z") });
+    await sync(places, engine);
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "a", status: "retained", installed: "1.0.0", upstream: "3.0.0" },
+      { name: "b", status: "review", installed: "1.0.0", upstream: "3.0.0" },
+    ]);
+
+    const merged = await mergeSkill(places, current, "a", { editForks: recorder().editForks });
+    expect(merged.conflicts).toEqual([]);
+    expect(skillRevisions(loadState(places))[0]).toMatchObject({
+      name: "a",
+      status: "current",
+      installed: "3.0.0",
+      upstream: "3.0.0",
+    });
   });
 });
 

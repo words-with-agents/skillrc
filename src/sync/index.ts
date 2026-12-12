@@ -45,6 +45,7 @@ export {
   type VendoredSource,
 } from "./plan.ts";
 export type { HookRun, Report } from "./report.ts";
+export { skillRevisions, type SkillRevision, type SkillRevisionStatus } from "./revisions.ts";
 export { skillRecord } from "./skill-record.ts";
 export { type AgentInfo, detectAgents, getSupportedAgents, listSkills } from "./skills.ts";
 export { cloneAt, confirmCloneSkills, select, type SourceResult } from "./sources.ts";

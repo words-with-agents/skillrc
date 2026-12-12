@@ -298,6 +298,12 @@ export function pendingGitBase(pending: PendingUpdate | undefined, hashes: Hashe
     return { path: pending.path, commit: pending.commit };
 }
 
+/** The npm revision of a held update, when `hashes` are the held copy's. */
+export function pendingNpmRevision(pending: PendingUpdate | undefined, hashes: Hashes) {
+  const verified = pending?.tree === treeKey(hashes) ? pending : undefined;
+  return { version: verified?.version, npmPackageKey: verified?.npmPackageKey };
+}
+
 /** What a fetch of a vendored source builds up between opening it and applying it. */
 interface FetchRun {
   /** Skills upstream still has whose download was refused: their copy stays as it is. */
@@ -613,6 +619,8 @@ async function fetchVendored(
       earlier,
       heldBack: run.heldBack,
       commit: source.kind === "git" ? opened.version : undefined,
+      version: source.kind === "npm" ? opened.version : undefined,
+      npmPackageKey: opened.npmPackageKey,
     });
     if (opened.root) vendoredFiles(source, state, ctx, out, opened.root, opened.version);
     state.fetchedAt = ctx.now;

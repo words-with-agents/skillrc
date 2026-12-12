@@ -64,6 +64,14 @@ export function lookForEdits(
           typeof path === "string" && isRecord(receipt) && typeof receipt.commit === "string"
             ? receipt.commit
             : null;
+      if (source.kind === "npm") {
+        copy.version =
+          isRecord(receipt) && typeof receipt.version === "string" ? receipt.version : undefined;
+        copy.npmPackageKey =
+          isRecord(receipt) && typeof receipt.npmPackageKey === "string"
+            ? receipt.npmPackageKey
+            : undefined;
+      }
       reportVendoredUpdate(source, out, { name, path: copy.path }, files);
       copy.hashes = now;
       continue;
@@ -258,6 +266,9 @@ interface ApplyRun {
   /** Updates wait for approval instead of being applied. */
   review: boolean;
   commit: string | undefined;
+  /** The npm package version being applied. */
+  version: string | undefined;
+  npmPackageKey: string | undefined;
   /** Skills with local edits, with the files. */
   edited: Map<string, string[]>;
   /** Updates held back, by skill. */
@@ -273,6 +284,7 @@ const installedRecord = (
   hashes,
   path,
   ...(source.kind === "git" ? { commit: run.commit ?? null } : {}),
+  ...(run.version ? { version: run.version, npmPackageKey: run.npmPackageKey } : {}),
 });
 
 function holdVendored(
@@ -307,6 +319,9 @@ function holdVendored(
       reason,
       since,
       ...(from && run.commit ? { path, commit: run.commit, tree: treeKey(incoming) } : {}),
+      ...(from && run.version
+        ? { version: run.version, npmPackageKey: run.npmPackageKey, tree: treeKey(incoming) }
+        : {}),
     };
   run.pending.set(name, { skill: name, reason, files });
 }
@@ -438,8 +453,15 @@ function applyVendoredSkill(
       [treeKey(record.hashes)]: {
         path: record.path ?? null,
         commit: record.commit === undefined ? state.commit : record.commit,
+        version: record.version,
+        npmPackageKey: record.npmPackageKey,
       },
-      [treeKey(incoming)]: { path: skill.path ?? null, commit: run.commit },
+      [treeKey(incoming)]: {
+        path: skill.path ?? null,
+        commit: run.commit,
+        version: run.version,
+        npmPackageKey: run.npmPackageKey,
+      },
     });
     replaceDir(ctx.places, from, publishing);
     const late = replaceUnchanged(ctx.places, publishing, paths.live, record.hashes);
@@ -521,6 +543,8 @@ export function applyVendored(
     firstRun,
     earlier,
     commit,
+    version,
+    npmPackageKey,
     heldBack = new Set(),
     reviewRemovals,
   }: {
@@ -533,6 +557,8 @@ export function applyVendored(
      */
     earlier: ReadonlyMap<string, Hashes>;
     commit?: string;
+    version?: string;
+    npmPackageKey?: string;
     /** Skills upstream still has but whose download was refused: their copy stays as it is. */
     heldBack?: ReadonlySet<string>;
     reviewRemovals?: ReadonlySet<string>;
@@ -542,6 +568,8 @@ export function applyVendored(
     write: !ctx.dryRun,
     review: source.update === "review" && !ctx.apply,
     commit,
+    version,
+    npmPackageKey,
     edited: new Map(out.edited.map((entry) => [entry.skill, entry.files])),
     pending: new Map(),
   };
