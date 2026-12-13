@@ -1,6 +1,6 @@
 # skillrc
 
-skillrc is the library that writes coding agents' config and syncs skills, hooks and MCP servers into them. It has three entries, one per folder of `src/`: `skillrc/io` (config edits that keep comments and order, git and npm fetches, the git cache, locks, globs, tar, hashes, files and trees, links), `skillrc/definitions` (MCP and hook definition parsing and per-agent translation) and `skillrc/sync` (the sync engine). It has no CLI; [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it. `docs/` is the docs site (skillrc.loadsheet.dev), a separate Nuxt app on ViteHub Docs.
+skillrc is the library that writes coding agents' config and syncs skills, hooks and MCP servers into them. It has three entries, one per folder of `src/`: `skillrc/io` (config edits that keep comments and order, git and npm fetches, the git cache, locks, globs, tar, hashes, files and trees, links), `skillrc/definitions` (MCP and hook definition parsing and per-agent translation) and `skillrc/sync` (the sync engine). It has no CLI; [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it. `docs/` is the docs site (skillrc.wordswithagents.com), a separate Nuxt app on ViteHub Docs.
 
 ## Rules
 

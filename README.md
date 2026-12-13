@@ -9,11 +9,11 @@
 
 <!-- /automd -->
 
-[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=skillrc.loadsheet.dev)](https://skillrc.loadsheet.dev)
+[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=skillrc.wordswithagents.com)](https://skillrc.wordswithagents.com)
 
 A library that writes coding agents' config files and syncs skills, hooks and MCP servers into every agent from git, npm and local folders. It has no CLI and parses no arguments. [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it.
 
-[Docs](https://skillrc.loadsheet.dev) · [Installation](https://skillrc.loadsheet.dev/guide/installation) · [Config files](https://skillrc.loadsheet.dev/guide/config-files) · [Fetching](https://skillrc.loadsheet.dev/guide/fetching) · [Definitions](https://skillrc.loadsheet.dev/guide/definitions) · [Sync](https://skillrc.loadsheet.dev/guide/sync) · [API](https://skillrc.loadsheet.dev/reference/api) · [For agents](https://skillrc.loadsheet.dev/guide/agents)
+[Docs](https://skillrc.wordswithagents.com) · [Installation](https://skillrc.wordswithagents.com/guide/installation) · [Config files](https://skillrc.wordswithagents.com/guide/config-files) · [Fetching](https://skillrc.wordswithagents.com/guide/fetching) · [Definitions](https://skillrc.wordswithagents.com/guide/definitions) · [Sync](https://skillrc.wordswithagents.com/guide/sync) · [API](https://skillrc.wordswithagents.com/reference/api) · [For agents](https://skillrc.wordswithagents.com/guide/agents)
 
 ## Install
 

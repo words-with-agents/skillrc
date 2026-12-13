@@ -36,7 +36,7 @@ export default defineNuxtConfig({
   docs: {
     site: {
       name: 'skillrc',
-      url: 'https://skillrc.loadsheet.dev',
+      url: 'https://skillrc.wordswithagents.com',
       description: 'Write coding agents\' config files and sync skills, hooks and MCP servers into every agent from git, npm and local folders.',
       logo: { light: '/logo.svg' },
     },
@@ -70,7 +70,10 @@ export default defineNuxtConfig({
   nitro: {
     cloudflare: {
       wrangler: {
-        routes: [{ pattern: 'skillrc.loadsheet.dev', custom_domain: true }],
+        routes: [
+          { pattern: 'skillrc.wordswithagents.com', custom_domain: true },
+          { pattern: 'skillrc.loadsheet.dev', custom_domain: true },
+        ],
         workers_dev: false,
         // The public key of the ViteHub Console link of skillrc.loadsheet.dev (app c213a3b6), so the Console's signed
         // requests verify.
