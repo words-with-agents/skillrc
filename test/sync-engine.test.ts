@@ -223,6 +223,8 @@ describe("the sync engine under another program's name", () => {
             id: "working",
             git: remote.url,
             path: dir,
+            adopt: false,
+            followLinks: false,
             update: "auto",
             origin: planFile,
           },
