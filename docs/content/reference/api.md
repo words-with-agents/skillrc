@@ -95,6 +95,10 @@ function replaceIfUnchanged(places: Places, target: string, snapshot: string | u
 
 `replaceIfUnchanged` renames `text` over `target` only if `target` still holds `snapshot`, and returns `false` when it changed.
 
+### manageTomlString and readToml
+
+`readToml(text)` parses a document. `manageTomlString(text, key, value, enabled)` adds a missing top-level string such as `model_catalog_json` or removes the exact line it would write. A conflicting value or a hand-edited line returns `{ refused }`. Invalid TOML throws. Use the same lock and conditional write as for [TOML tables](/guide/config-files#toml).
+
 ### setTomlTable and readTomlTable
 
 ```ts
@@ -219,6 +223,10 @@ class UserError extends Error {}
 A mistake the user can fix, such as a wrong name: print its message as one line, with no stack. `LockHeldError` is one.
 
 ## skillrc/definitions
+
+### codexModelWith
+
+`codexModelWith(model, { contextWindow: 271000, autoCompact: 230000 })` copies one Codex catalog entry and sets its window and maximum to the requested size. You can also set `reasoning`, `verbosity` and `toolOutput` in tokens. Omitted fields keep their defaults. Invalid budgets and unsupported capabilities throw a `RangeError`. Codex applies local configuration over the catalog.
 
 MCP servers and hooks. See [Definitions](/guide/definitions).
 

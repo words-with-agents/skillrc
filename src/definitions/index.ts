@@ -37,3 +37,4 @@ export {
   templateText,
   wholeReference,
 } from "./mcp.ts";
+export { codexModelWith, type CodexModelDefaults } from "./codex.ts";
