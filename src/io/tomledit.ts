@@ -319,12 +319,10 @@ export function manageTomlString(
       return { refused: "The edit changed other settings" };
     return { text: out };
   }
-  if (doc[key] === value) {
-    for (const part of statements(text)) {
-      if (part.kind === "header") break;
-      if (text.slice(part.start, part.end) === line + eol) {
-        return { text: enabled ? text : text.slice(0, part.start) + text.slice(part.end) };
-      }
+  for (const part of statements(text)) {
+    if (part.kind === "header") break;
+    if (text.slice(part.start, part.end) === line + eol) {
+      return { text: enabled ? text : text.slice(0, part.start) + text.slice(part.end) };
     }
   }
   return { refused: `${key} is already set or was edited` };
