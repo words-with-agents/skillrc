@@ -128,5 +128,5 @@ export {
   registryUrl,
   urlOrigin,
 } from "./npm.ts";
-export { tarFileSizes, zipEntries } from "./tar.ts";
+export { readTarFiles, tarFileSizes, zipEntries } from "./tar.ts";
 export { manageTomlString, read as readToml, readTomlTable, setTomlTable } from "./tomledit.ts";

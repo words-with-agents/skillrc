@@ -172,6 +172,7 @@ Downloads `name`, `name@version` or `name@tag` and unpacks it into the cache. Ch
 | `parseNpmSpec(spec)` | Splits a spec into `{ name, want }`, with `want` defaulting to `latest` |
 | `createCappedFetch(places, refused, budget?)` | A `fetch` with the download limits. Failures go into `refused`. |
 | `guardedFetch(problem)` | A `fetch` that asks `problem` about every URL, redirects included, and requests none it objects to |
+| `readTarFiles(places, archive)` | Map of paths to bytes and execute bits in a tar or gzipped tar |
 | `tarFileSizes(places, tar)` | Each file of a tar and its size |
 | `zipEntries(places, zip)` | Each entry of a zip, its size, and whether it is a folder |
 
