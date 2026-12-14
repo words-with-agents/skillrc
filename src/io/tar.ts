@@ -91,13 +91,26 @@ export function tarFileSizes(places: Places, tar: Uint8Array): { name: string; s
   return files;
 }
 
-/**
- * Regular files in a .tgz, keyed by path. Throws on links, on paths that leave the archive, and
- * past the size limits, each before reading the entry's body.
- */
+interface TarFile {
+  bytes: Uint8Array;
+  execute: number;
+}
+
+export function readTarFiles(places: Places, archive: Uint8Array): Map<string, TarFile> {
+  const tar = archive[0] === 0x1f && archive[1] === 0x8b ? gunzipCapped(places, archive) : archive;
+  return regularFiles(places, tar);
+}
+
 export function readTgz(places: Places, gz: Uint8Array): Map<string, Uint8Array> {
-  const files = new Map<string, Uint8Array>();
-  readTar(places, gunzipCapped(places, gz), (entry) => {
+  const files = regularFiles(places, gunzipCapped(places, gz));
+  return new Map(Array.from(files, ([path, file]) => [path, file.bytes]));
+}
+
+function regularFiles(places: Places, tar: Uint8Array) {
+  if (tar.byteLength > UNPACKED_LIMIT)
+    throw new Error(`the archive unpacks to more than 100 MB, over ${places.program}'s size limit`);
+  const files = new Map<string, TarFile>();
+  readTar(places, tar, (entry) => {
     const name = entry.path;
     if (entry.type === "Link" || entry.type === "SymbolicLink")
       throw new Error(`archive entry ${name} is a link`);
@@ -107,12 +120,14 @@ export function readTgz(places: Places, gz: Uint8Array): Map<string, Uint8Array>
     }
     const path = safeRelativePath(name);
     if (!path) throw new Error(`archive entry ${name} would be written outside the package`);
+    if (files.has(path)) throw new Error(`duplicate archive entry ${path}`);
     const chunks: Buffer[] = [];
     entry.on("data", (chunk: Buffer) => chunks.push(chunk));
     // A body that came in one chunk is a view of the unpacked archive, kept without a copy.
     entry.on("end", () => {
       const [only] = chunks;
-      files.set(path, only && chunks.length === 1 ? only : Buffer.concat(chunks));
+      const bytes = only && chunks.length === 1 ? only : Buffer.concat(chunks);
+      files.set(path, { bytes, execute: (entry.mode ?? 0) & 0o111 });
     });
   });
   return files;

@@ -99,6 +99,8 @@ A server that stops answering would hold the sync and its lock forever. `createC
 
 `tarFileSizes` and `zipEntries` list an archive's files and sizes without reading their bodies.
 
+Use `readTarFiles(places, archive)` for the contents of a tar or gzipped tar. It returns a map from relative paths to `{ bytes, execute }`, with the original top-level folders and only the execute bits of the mode. It rejects links, paths outside the archive, duplicate file paths and archives over 100 MB unpacked.
+
 ## The sync lock
 
 One sync at a time may write a state folder. The lock is a file, `<state>/sync.lock`, that holds who took it: pid, command, start time, host, boot and pid namespace. If a command reads state before updating it, do both inside `withSyncLock`. This example just reads the state:

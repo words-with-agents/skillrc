@@ -1,16 +1,23 @@
 // Package archives: the limits on entries and size, and what is refused before a body is read.
+import * as io from "skillrc/io";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vite-plus/test";
 import { readTgz, tarFileSizes } from "../src/io/tar.ts";
 import { places } from "./places.ts";
 
 /** A tar header written by hand, so a test can build an unsafe archive too. */
-function tarHeader(name: string, size: number, type = "0", linkpath = ""): Buffer {
+function tarHeader(
+  name: string,
+  size: number,
+  type = "0",
+  linkpath = "",
+  mode = "0000644",
+): Buffer {
   const header = Buffer.alloc(512);
   const put = (value: string, offset: number, length: number) =>
     header.write(value.slice(0, length), offset, length, "utf8");
   put(name, 0, 100);
-  put("0000644\0", 100, 8);
+  put(mode + "\0", 100, 8);
   put("0000000\0", 108, 8);
   put("0000000\0", 116, 8);
   put(`${size.toString(8).padStart(11, "0")}\0`, 124, 12);
@@ -32,6 +39,30 @@ describe("tar archives", () => {
     const bytes = Buffer.from(body);
     return [tarHeader(name, bytes.length), bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)];
   };
+
+  it("keeps top-level folders, binary files and execute bits in tar and tgz", () => {
+    const bytes = Buffer.from([0, 255]);
+    const tar = Buffer.concat([
+      ...file("a/SKILL.md", "hello"),
+      tarHeader("b/run", 2, "0", "", "0004755"),
+      bytes,
+      Buffer.alloc(510),
+      end,
+    ]);
+    expect(io).toHaveProperty("readTarFiles");
+    for (const archive of [tar, gzipSync(tar)]) {
+      const files = io.readTarFiles(places(), archive);
+      expect([...files.keys()]).toEqual(["a/SKILL.md", "b/run"]);
+      expect(files.get("b/run")).toEqual({ bytes, execute: 0o111 });
+      expect(files.get("a/SKILL.md")?.execute).toBe(0);
+    }
+    expect(() => io.readTarFiles(places(), Buffer.alloc(100 * 1024 * 1024 + 1))).toThrow(/100 MB/);
+  });
+
+  it("refuses duplicate paths after normalization", () => {
+    const tar = Buffer.concat([...file("a/run", "first"), ...file("./a//run", "last"), end]);
+    expect(() => readTgz(places(), gzipSync(tar))).toThrow(/duplicate/);
+  });
 
   it("counts entries node-tar ignores toward the entry limit", () => {
     // An unknown type, which node-tar ignores instead of handing to onReadEntry.
