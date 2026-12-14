@@ -18,6 +18,15 @@ it("round-trips the root catalog path beside a nested key and a multi-line strin
   );
 });
 
+it("treats Object prototype names as ordinary TOML keys", () => {
+  for (const key of ["constructor", "toString"]) {
+    const text = `${key} = "models.json"\n`;
+    expect(manageTomlString("", key, "models.json", true)).toEqual({ text });
+    expect(manageTomlString(text, key, "other.json", true)).toHaveProperty("refused");
+    expect(manageTomlString(text, key, "models.json", false)).toEqual({ text: "" });
+  }
+});
+
 it("keeps a leading TOML BOM in place when enabling and disabling", () => {
   const original = "\uFEFF# comment\r\n[other]\r\nx = 1";
   const key = "model_catalog_json";

@@ -314,14 +314,15 @@ export function manageTomlString(
   const body = text.slice(bom.length);
   const line = stringify({ [key]: value }).trimEnd();
   const assignment = line + (body.includes("\r\n") ? "\r\n" : "\n");
-  if (!Object.hasOwn(doc, key)) {
+  const current = Object.hasOwn(doc, key) ? doc[key] : undefined;
+  if (current === undefined) {
     if (!enabled) return { text };
     const out = bom + assignment + body;
     if (!sameValue(read(out), { ...doc, [key]: value }))
       return { refused: "The edit changed other settings" };
     return { text: out };
   }
-  if (doc[key] === value) {
+  if (current === value) {
     for (const part of statements(body)) {
       if (part.kind === "header") break;
       if (body.slice(part.start, part.end) === assignment) {
