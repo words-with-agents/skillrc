@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, expectTypeOf, it } from "vite-plus/test";
 import { codexModelWith } from "skillrc/definitions";
 import { manageTomlString, readToml } from "skillrc/io";
 
@@ -18,24 +18,51 @@ it("round-trips the root catalog path beside a nested key and a multi-line strin
   );
 });
 
+it("keeps a leading TOML BOM in place when enabling and disabling", () => {
+  const original = "\uFEFF# comment\r\n[other]\r\nx = 1";
+  const key = "model_catalog_json";
+  const edit = manageTomlString(original, key, "models.json", true);
+  expect(edit).toEqual({ text: `\uFEFF${key} = "models.json"\r\n${original.slice(1)}` });
+  if ("refused" in edit) throw new Error(edit.refused);
+  expect(manageTomlString(edit.text, key, "models.json", true)).toEqual(edit);
+  expect(manageTomlString(edit.text, key, "models.json", false)).toEqual({ text: original });
+});
+
+it("handles an unrelated long TOML key on either side of the catalog path", () => {
+  const key = "model_catalog_json";
+  const value = "models.json";
+  const other = `${"a".repeat(257)} = 1\n`;
+  const line = `${key} = "${value}"\n`;
+  expect(manageTomlString(other, key, value, true)).toEqual({ text: line + other });
+  expect(manageTomlString(line + other, key, value, false)).toEqual({ text: other });
+  expect(manageTomlString(other + line, key, value, false)).toEqual({ text: other });
+  expect(manageTomlString(line + other, key, "other.json", true)).toHaveProperty("refused");
+});
+
 it("limits one model without changing its provider metadata or the source", () => {
   const model = {
     slug: "example",
     context_window: 272000,
     max_context_window: 872000,
+    default_reasoning_level: "medium",
     supported_reasoning_levels: [{ effort: "high" }],
     support_verbosity: true,
-  };
+  } as const;
   expect(codexModelWith(model, {})).toEqual(model);
-  expect(
-    codexModelWith(model, {
-      contextWindow: 271000,
-      autoCompact: 230000,
-      reasoning: "high",
-      verbosity: "low",
-      toolOutput: 8000,
-    }),
-  ).toEqual({
+  const edited = codexModelWith(model, {
+    contextWindow: 271000,
+    autoCompact: 230000,
+    reasoning: "high",
+    verbosity: "low",
+    toolOutput: 8000,
+  });
+  expectTypeOf(edited.slug).toEqualTypeOf<"example">();
+  expectTypeOf(edited.supported_reasoning_levels).toEqualTypeOf<
+    typeof model.supported_reasoning_levels
+  >();
+  expectTypeOf(edited.context_window).toEqualTypeOf<number | null | undefined>();
+  expectTypeOf(edited.default_reasoning_level).toEqualTypeOf<string | null | undefined>();
+  expect(edited).toEqual({
     ...model,
     context_window: 271000,
     max_context_window: 271000,

@@ -6,17 +6,25 @@ export interface CodexModelDefaults {
   toolOutput?: number;
 }
 
-interface CatalogModel {
+interface CatalogOverrides {
   context_window?: number | null;
   max_context_window?: number | null;
   auto_compact_token_limit?: number | null;
-  supported_reasoning_levels?: readonly { effort: string }[];
-  support_verbosity?: boolean;
+  default_reasoning_level?: string | null;
+  default_verbosity?: string | null;
   truncation_policy?: { mode: string; limit: number };
 }
 
+interface CatalogModel extends CatalogOverrides {
+  supported_reasoning_levels?: readonly { effort: string }[];
+  support_verbosity?: boolean;
+}
+
 /** Return a new entry so the provider's catalog stays available for resets. */
-export function codexModelWith<T extends CatalogModel>(model: T, defaults: CodexModelDefaults) {
+export function codexModelWith<T extends CatalogModel>(
+  model: T,
+  defaults: CodexModelDefaults,
+): Omit<T, keyof CatalogOverrides> & CatalogOverrides {
   const { contextWindow, autoCompact, reasoning, verbosity, toolOutput } = defaults;
   const result = { ...model };
   for (const tokens of [contextWindow, autoCompact, toolOutput]) {
@@ -38,10 +46,8 @@ export function codexModelWith<T extends CatalogModel>(model: T, defaults: Codex
   if (reasoning && !model.supported_reasoning_levels?.some((level) => level.effort === reasoning))
     throw new RangeError("Unsupported reasoning effort");
   if (verbosity && !model.support_verbosity) throw new RangeError("Unsupported verbosity");
-  return {
-    ...result,
-    ...(reasoning && { default_reasoning_level: reasoning }),
-    ...(verbosity && { default_verbosity: verbosity }),
-    ...(toolOutput && { truncation_policy: { mode: "tokens", limit: toolOutput } }),
-  };
+  if (reasoning) result.default_reasoning_level = reasoning;
+  if (verbosity) result.default_verbosity = verbosity;
+  if (toolOutput !== undefined) result.truncation_policy = { mode: "tokens", limit: toolOutput };
+  return result;
 }

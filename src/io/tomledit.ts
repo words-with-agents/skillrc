@@ -29,9 +29,9 @@ class TomlScanError extends Error {}
  * Splits `text`, which smol-toml parsed, into statements. Only as much of TOML as finding where
  * each statement ends needs: strings, comments, and brackets that span lines.
  */
-function statements(text: string): Statement[] {
+function* statements(text: string): Generator<Statement> {
   let i = 0;
-  const out: Statement[] = [];
+  const bareKey = /[A-Za-z0-9_-]+/y;
   const spaces = () => {
     while (text[i] === " " || text[i] === "\t") i++;
   };
@@ -72,7 +72,8 @@ function statements(text: string): Statement[] {
         // SAFETY: a quoted TOML string parses to a string.
         parts.push(parse(`k = ${quoted()}`).k as string);
       } else {
-        const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 256))?.[0];
+        bareKey.lastIndex = i;
+        const bare = bareKey.exec(text)?.[0];
         if (!bare) throw new TomlScanError(`expected a key at offset ${i}`);
         parts.push(bare);
         i += bare.length;
@@ -105,7 +106,7 @@ function statements(text: string): Statement[] {
     const c = text[i];
     if (c === undefined || c === "#" || c === "\n" || c === "\r") {
       lineEnd();
-      out.push({ kind: "blank", start, end: i, key: [] });
+      yield { kind: "blank", start, end: i, key: [] };
     } else if (c === "[") {
       const array = text[i + 1] === "[";
       i += array ? 2 : 1;
@@ -114,17 +115,16 @@ function statements(text: string): Statement[] {
         throw new TomlScanError(`expected ] at offset ${i}`);
       i += array ? 2 : 1;
       lineEnd();
-      out.push({ kind: "header", start, end: i, key: table, array });
+      yield { kind: "header", start, end: i, key: table, array };
     } else {
       const pair = key();
       if (text[i] !== "=") throw new TomlScanError(`expected = at offset ${i}`);
       i++;
       value();
       lineEnd();
-      out.push({ kind: "pair", start, end: i, key: pair });
+      yield { kind: "pair", start, end: i, key: pair };
     }
   }
-  return out;
 }
 
 const startsWith = (key: readonly string[], prefix: readonly string[]) =>
@@ -197,7 +197,7 @@ export function setTomlTable(
   let all: Statement[];
   try {
     before = read(text);
-    all = statements(text);
+    all = [...statements(text)];
   } catch (error) {
     return { refused: `it is not TOML ${places.program} can edit: ${errorMessage(error)}` };
   }
@@ -310,19 +310,23 @@ export function manageTomlString(
 ): TomlTableResult {
   if (!/^[A-Za-z0-9_-]+$/.test(key)) return { refused: "Expected a bare TOML key" };
   const doc = read(text);
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const body = text.slice(bom.length);
   const line = stringify({ [key]: value }).trimEnd();
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const assignment = line + (body.includes("\r\n") ? "\r\n" : "\n");
   if (!Object.hasOwn(doc, key)) {
     if (!enabled) return { text };
-    const out = line + eol + text;
+    const out = bom + assignment + body;
     if (!sameValue(read(out), { ...doc, [key]: value }))
       return { refused: "The edit changed other settings" };
     return { text: out };
   }
-  for (const part of statements(text)) {
-    if (part.kind === "header") break;
-    if (text.slice(part.start, part.end) === line + eol) {
-      return { text: enabled ? text : text.slice(0, part.start) + text.slice(part.end) };
+  if (doc[key] === value) {
+    for (const part of statements(body)) {
+      if (part.kind === "header") break;
+      if (body.slice(part.start, part.end) === assignment) {
+        return { text: enabled ? text : bom + body.slice(0, part.start) + body.slice(part.end) };
+      }
     }
   }
   return { refused: `${key} is already set or was edited` };
