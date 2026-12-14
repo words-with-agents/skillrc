@@ -137,7 +137,7 @@ const tomlKey = (part: string) => (/^[A-Za-z0-9_-]+$/.test(part) ? part : JSON.s
  * The document as smol-toml reads it, every table a `dict`. A parse error says only where: its
  * excerpt of the file can hold a secret, and sync's report can go to a hub.
  */
-function read(text: string): Record<string, unknown> {
+export function read(text: string): Record<string, unknown> {
   let doc;
   try {
     doc = parse(text, { integersAsBigInt: "asNeeded" });
@@ -299,4 +299,33 @@ export function setTomlTable(
   if (value === undefined ? written !== undefined : !sameValue(written, value))
     return { refused: `${where} would not read back as written, so nothing was written` };
   return { text: out };
+}
+
+/** Add a root string when absent, or remove only the exact line this function would write. */
+export function manageTomlString(
+  text: string,
+  key: string,
+  value: string,
+  enabled: boolean,
+): TomlTableResult {
+  if (!/^[A-Za-z0-9_-]+$/.test(key)) return { refused: "Expected a bare TOML key" };
+  const doc = read(text);
+  const line = stringify({ [key]: value }).trimEnd();
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  if (!Object.hasOwn(doc, key)) {
+    if (!enabled) return { text };
+    const out = line + eol + text;
+    if (!sameValue(read(out), { ...doc, [key]: value }))
+      return { refused: "The edit changed other settings" };
+    return { text: out };
+  }
+  if (doc[key] === value) {
+    for (const part of statements(text)) {
+      if (part.kind === "header") break;
+      if (text.slice(part.start, part.end) === line + eol) {
+        return { text: enabled ? text : text.slice(0, part.start) + text.slice(part.end) };
+      }
+    }
+  }
+  return { refused: `${key} is already set or was edited` };
 }
