@@ -12,8 +12,7 @@ List where your skills, hooks and MCP servers live. skillrc fetches them, links 
 
 #agents
 ```text
-Install skillrc as a dependency.
-Read https://skillrc.wordswithagents.com/guide/sync, then sync our skills into the user's agents with sync() from skillrc/sync, passing standardPlaces("<our program>") from fleethosts/places and a SyncHost that loads our plan.
+Use skillrc to sync our skills into each agent’s configuration following https://skillrc.wordswithagents.com/guide/sync
 ```
 
 #humans
