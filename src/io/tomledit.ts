@@ -170,13 +170,15 @@ function without(doc: Record<string, unknown>, table: string, name: string) {
 
 export type TomlTableResult = { text: string } | { refused: string };
 
-function tableEntry(tables: unknown, name: string): unknown {
+function tableEntry(doc: Record<string, unknown>, table: string, name: string): unknown {
+  if (!Object.hasOwn(doc, table)) return undefined;
+  const tables = doc[table];
   return isRecord(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
 }
 
 /** The value of `[<table>.<name>]` in `text`, or undefined when it has none. Throws if `text` does not parse. */
 export function readTomlTable(text: string, table: string, name: string): unknown {
-  return tableEntry(read(text)[table], name);
+  return tableEntry(read(text), table, name);
 }
 
 /**
@@ -298,7 +300,7 @@ export function setTomlTable(
   }
   if (!sameValue(without(before, table, name), without(after, table, name)))
     return { refused: `editing ${where} would change other tables, so nothing was written` };
-  const written = tableEntry(after[table], name);
+  const written = tableEntry(after, table, name);
   if (value === undefined ? written !== undefined : !sameValue(written, value))
     return { refused: `${where} would not read back as written, so nothing was written` };
   return { text: out };

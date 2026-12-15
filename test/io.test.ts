@@ -89,14 +89,16 @@ describe("fileStamp", () => {
     expect(fileStamp(path)).toEqual({ stamp: "missing", settled: true });
     writeFileSync(path, "x = 1");
     utimesSync(path, 1, 1);
-    const changed = lstatSync(path).ctimeMs - performance.timeOrigin;
-    const clock = vi.spyOn(performance, "now").mockReturnValue(changed + 10);
+    const changed = lstatSync(path).ctimeMs;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(changed + 10);
     try {
       const fresh = fileStamp(path);
       expect(fresh.settled).toBe(false);
       expect(fileStamp(path, { racyMs: 5 }).settled).toBe(true);
       clock.mockReturnValue(changed + 21);
       expect(fileStamp(path)).toEqual({ stamp: fresh.stamp, settled: true });
+      clock.mockReturnValue(changed - 30);
+      expect(fileStamp(path).settled).toBe(false);
     } finally {
       clock.mockRestore();
     }

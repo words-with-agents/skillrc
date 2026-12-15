@@ -40,7 +40,7 @@ export const lstat = (path: string): Stats | undefined =>
 
 /** Cache a read only once both timestamps are old enough to distinguish a later write. */
 export function fileStamp(path: string, { racyMs = 20 } = {}) {
-  const cutoff = performance.timeOrigin + performance.now() - racyMs;
+  const cutoff = Date.now() - racyMs;
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!stat) return { stamp: "missing", settled: true };
   const { dev, ino, mode, size, mtimeNs, ctimeNs } = stat;
