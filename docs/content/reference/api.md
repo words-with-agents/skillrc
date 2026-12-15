@@ -97,7 +97,7 @@ function replaceIfUnchanged(places: Places, target: string, snapshot: string | u
 
 ### manageTomlString and readToml
 
-`readToml(text)` parses a document. `manageTomlString(text, key, value, enabled)` adds a missing top-level string such as `model_catalog_json` or removes the exact line it would write. A conflicting value or a hand-edited line returns `{ refused }`. Invalid TOML throws. Use the same lock and conditional write as for [TOML tables](/guide/config-files#toml).
+`readToml(text)` parses a document. `manageTomlString(text, key, value, enabled, doc?)` adds a missing top-level string such as `model_catalog_json` or removes the exact line it would write. Pass the result of `readToml(text)` as `doc` to skip parsing the input. On success, the result is `{ text, doc }`. You can pass both to the next edit. A conflicting value or a hand-edited line returns `{ refused }`. Invalid TOML throws. Use the same lock and conditional write as for [TOML tables](/guide/config-files#toml).
 
 ### setTomlTable and readTomlTable
 
@@ -196,6 +196,7 @@ Creates the lock file with the text `mine`, whole or not at all. Throws `LockHel
 
 | Function | What it does |
 | --- | --- |
+| `fileStamp(path, { racyMs = 20 } = {})` | Returns `{ stamp, settled }` for the path itself, without following symlinks. Cache a read only when both the modification and change times are older than `racyMs` milliseconds (`settled`). A missing path returns `{ stamp: "missing", settled: true }`. |
 | `hashDir(places, dir)` | The sha256 of every file under `dir`, by `/`-separated path |
 | `changedFiles(before, after)` | Paths whose hash differs |
 | `readJson(path)` | The parsed file, `undefined` when missing. Throws `JsonFileError` when it doesn't parse. |

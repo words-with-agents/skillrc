@@ -38,6 +38,18 @@ export function dict<T>(entries: Iterable<readonly [string, T]> = []): Record<st
 export const lstat = (path: string): Stats | undefined =>
   lstatSync(path, { throwIfNoEntry: false });
 
+/** Cache a read only once both timestamps are old enough to distinguish a later write. */
+export function fileStamp(path: string, { racyMs = 20 } = {}) {
+  const cutoff = performance.timeOrigin + performance.now() - racyMs;
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return { stamp: "missing", settled: true };
+  const { dev, ino, mode, size, mtimeNs, ctimeNs } = stat;
+  return {
+    stamp: `${dev}:${ino}:${mode}:${size}:${mtimeNs}:${ctimeNs}`,
+    settled: Number(mtimeNs) / 1e6 < cutoff && Number(ctimeNs) / 1e6 < cutoff,
+  };
+}
+
 const patterns = new Map<string, RegExp>();
 /** `.<program>-<kind>-<rest>`, the program's name matched literally. */
 const scratchName = (places: Places, kind: string, rest: string) => {

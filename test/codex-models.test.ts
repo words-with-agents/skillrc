@@ -7,11 +7,17 @@ it("round-trips the root catalog path beside a nested key and a multi-line strin
   const path = '/a "quoted" path/models.json';
   const original =
     '# local\r\nx = """\r\nmodel_catalog_json = "other"\r\n"""\r\n[mcp_servers.a]\r\nmodel_catalog_json = "mine"';
-  const edit = manageTomlString(original, key, path, true);
+  const doc = readToml(original);
+  const edit = manageTomlString(original, key, path, true, doc);
   if ("refused" in edit) throw new Error(edit.refused);
-  expect(readToml(edit.text)).toEqual({ ...readToml(original), [key]: path });
-  expect(manageTomlString(edit.text, key, path, true)).toEqual(edit);
-  expect(manageTomlString(edit.text, key, path, false)).toEqual({ text: original });
+  expect(edit.doc).toEqual({ ...doc, [key]: path });
+  expect(edit.doc).toStrictEqual(readToml(edit.text));
+  const kept = manageTomlString(edit.text, key, path, true, edit.doc);
+  if ("refused" in kept) throw new Error(kept.refused);
+  expect(kept.doc).toBe(edit.doc);
+  const removed = manageTomlString(edit.text, key, path, false, edit.doc);
+  expect(removed).toStrictEqual({ text: original, doc });
+  expect(edit.doc[key]).toBe(path);
   expect(manageTomlString(edit.text, key, "other", true)).toHaveProperty("refused");
   expect(manageTomlString(edit.text.replace(" = ", "="), key, path, false)).toHaveProperty(
     "refused",
@@ -21,9 +27,12 @@ it("round-trips the root catalog path beside a nested key and a multi-line strin
 it("treats Object prototype names as ordinary TOML keys", () => {
   for (const key of ["constructor", "toString"]) {
     const text = `${key} = "models.json"\n`;
-    expect(manageTomlString("", key, "models.json", true)).toEqual({ text });
+    expect(manageTomlString("", key, "models.json", true)).toEqual({
+      text,
+      doc: { [key]: "models.json" },
+    });
     expect(manageTomlString(text, key, "other.json", true)).toHaveProperty("refused");
-    expect(manageTomlString(text, key, "models.json", false)).toEqual({ text: "" });
+    expect(manageTomlString(text, key, "models.json", false)).toEqual({ text: "", doc: {} });
   }
 });
 
@@ -31,10 +40,13 @@ it("keeps a leading TOML BOM in place when enabling and disabling", () => {
   const original = "\uFEFF# comment\r\n[other]\r\nx = 1";
   const key = "model_catalog_json";
   const edit = manageTomlString(original, key, "models.json", true);
-  expect(edit).toEqual({ text: `\uFEFF${key} = "models.json"\r\n${original.slice(1)}` });
+  expect(edit).toMatchObject({ text: `\uFEFF${key} = "models.json"\r\n${original.slice(1)}` });
   if ("refused" in edit) throw new Error(edit.refused);
   expect(manageTomlString(edit.text, key, "models.json", true)).toEqual(edit);
-  expect(manageTomlString(edit.text, key, "models.json", false)).toEqual({ text: original });
+  expect(manageTomlString(edit.text, key, "models.json", false)).toEqual({
+    text: original,
+    doc: readToml(original),
+  });
 });
 
 it("handles an unrelated long TOML key on either side of the catalog path", () => {
@@ -42,9 +54,9 @@ it("handles an unrelated long TOML key on either side of the catalog path", () =
   const value = "models.json";
   const other = `${"a".repeat(257)} = 1\n`;
   const line = `${key} = "${value}"\n`;
-  expect(manageTomlString(other, key, value, true)).toEqual({ text: line + other });
-  expect(manageTomlString(line + other, key, value, false)).toEqual({ text: other });
-  expect(manageTomlString(other + line, key, value, false)).toEqual({ text: other });
+  expect(manageTomlString(other, key, value, true)).toMatchObject({ text: line + other });
+  expect(manageTomlString(line + other, key, value, false)).toMatchObject({ text: other });
+  expect(manageTomlString(other + line, key, value, false)).toMatchObject({ text: other });
   expect(manageTomlString(line + other, key, "other.json", true)).toHaveProperty("refused");
 });
 

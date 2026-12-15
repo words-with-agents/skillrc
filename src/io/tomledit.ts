@@ -170,10 +170,13 @@ function without(doc: Record<string, unknown>, table: string, name: string) {
 
 export type TomlTableResult = { text: string } | { refused: string };
 
+function tableEntry(tables: unknown, name: string): unknown {
+  return isRecord(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
+}
+
 /** The value of `[<table>.<name>]` in `text`, or undefined when it has none. Throws if `text` does not parse. */
 export function readTomlTable(text: string, table: string, name: string): unknown {
-  const tables = read(text)[table];
-  return isRecord(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
+  return tableEntry(read(text)[table], name);
 }
 
 /**
@@ -295,38 +298,46 @@ export function setTomlTable(
   }
   if (!sameValue(without(before, table, name), without(after, table, name)))
     return { refused: `editing ${where} would change other tables, so nothing was written` };
-  const written = readTomlTable(out, table, name);
+  const written = tableEntry(after[table], name);
   if (value === undefined ? written !== undefined : !sameValue(written, value))
     return { refused: `${where} would not read back as written, so nothing was written` };
   return { text: out };
 }
 
-/** Add a root string when absent, or remove only the exact line this function would write. */
+/**
+ * Add a root string when absent, or remove only the exact line this function would write.
+ * Pass the document from `readToml(text)` or a previous edit of the same text to skip parsing it.
+ */
 export function manageTomlString(
   text: string,
   key: string,
   value: string,
   enabled: boolean,
-): TomlTableResult {
+  parsed?: Record<string, unknown>,
+): { text: string; doc: Record<string, unknown> } | { refused: string } {
   if (!/^[A-Za-z0-9_-]+$/.test(key)) return { refused: "Expected a bare TOML key" };
-  const doc = read(text);
+  const doc = parsed ?? read(text);
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = text.slice(bom.length);
   const line = stringify({ [key]: value }).trimEnd();
   const assignment = line + (body.includes("\r\n") ? "\r\n" : "\n");
   const current = Object.hasOwn(doc, key) ? doc[key] : undefined;
   if (current === undefined) {
-    if (!enabled) return { text };
+    if (!enabled) return { text, doc };
     const out = bom + assignment + body;
-    if (!sameValue(read(out), { ...doc, [key]: value }))
+    const after = read(out);
+    if (!sameValue(after, { ...doc, [key]: value }))
       return { refused: "The edit changed other settings" };
-    return { text: out };
+    return { text: out, doc: after };
   }
   if (current === value) {
     for (const part of statements(body)) {
       if (part.kind === "header") break;
       if (body.slice(part.start, part.end) === assignment) {
-        return { text: enabled ? text : bom + body.slice(0, part.start) + body.slice(part.end) };
+        if (enabled) return { text, doc };
+        const after = dict(Object.entries(doc));
+        delete after[key];
+        return { text: bom + body.slice(0, part.start) + body.slice(part.end), doc: after };
       }
     }
   }

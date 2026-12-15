@@ -1,8 +1,9 @@
 // io functions that fleetrc's end-to-end rounds checked directly: case collisions (MAC3), names Windows can't write (W-NAME), and file hashes of files
 // named like Object.prototype keys (CX7). The command checks (H1, H2) moved with exec to fleethosts.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { fileStamp } from "skillrc/io";
 import { changedFiles, hashDir } from "../src/io/fs.ts";
 import { collisions, refusals } from "../src/io/gitcache.ts";
 import { places, scratch } from "./places.ts";
@@ -79,5 +80,45 @@ describe("names on disk", () => {
     expect(Object.keys(hashes).sort()).toEqual(["__proto__", "constructor", "x/toString"]);
     expect(changedFiles({}, hashes)).toEqual(["__proto__", "constructor", "x/toString"]);
     expect(changedFiles(hashes, {})).toEqual(["__proto__", "constructor", "x/toString"]);
+  });
+});
+
+describe("fileStamp", () => {
+  it("waits for the write to settle even when the modification time was restored", () => {
+    const path = join(scratch(), "config.toml");
+    expect(fileStamp(path)).toEqual({ stamp: "missing", settled: true });
+    writeFileSync(path, "x = 1");
+    utimesSync(path, 1, 1);
+    const changed = lstatSync(path).ctimeMs - performance.timeOrigin;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(changed + 10);
+    try {
+      const fresh = fileStamp(path);
+      expect(fresh.settled).toBe(false);
+      expect(fileStamp(path, { racyMs: 5 }).settled).toBe(true);
+      clock.mockReturnValue(changed + 21);
+      expect(fileStamp(path)).toEqual({ stamp: fresh.stamp, settled: true });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("distinguishes a resize, a timestamp change and a replacement of the same size", () => {
+    const path = join(scratch(), "config.toml");
+    writeFileSync(path, "x = 1");
+    const first = fileStamp(path);
+    writeFileSync(path, "x = 12");
+    const resized = fileStamp(path);
+    expect(resized.stamp).not.toBe(first.stamp);
+    utimesSync(path, 1, 1);
+    const touched = fileStamp(path);
+    expect(touched.stamp).not.toBe(resized.stamp);
+    const replacement = path + ".new";
+    writeFileSync(replacement, "x = 34");
+    utimesSync(replacement, 1, 1);
+    renameSync(replacement, path);
+    const { dev, ino, mode, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true });
+    const replaced = fileStamp(path);
+    expect(replaced.stamp).toBe([dev, ino, mode, size, mtimeNs, ctimeNs].join(":"));
+    expect(replaced.stamp).not.toBe(touched.stamp);
   });
 });
