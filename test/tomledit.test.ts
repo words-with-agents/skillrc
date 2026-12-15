@@ -59,6 +59,14 @@ describe("setTomlTable", () => {
     );
   });
 
+  it("reads back and removes a prototype name beside another server", () => {
+    const out = set(codex, "constructor", github);
+    expect(readTomlTable(out, "mcp_servers", "constructor")).toEqual(github);
+    const removed = set(out, "constructor");
+    expect(readTomlTable(removed, "mcp_servers", "constructor")).toBeUndefined();
+    expect(removed).toBe(codex);
+  });
+
   it("writes a nested table as a header-form subtable", () => {
     const out = set(codex, "github", { command: "npx", env: { A: "1" } });
     expect(out).toContain(

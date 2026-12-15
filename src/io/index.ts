@@ -28,6 +28,7 @@ export {
   countCopies,
   dict,
   executables,
+  fileStamp,
   hashDir,
   type Hashes,
   inside,
