@@ -37,3 +37,4 @@ skillrc is the library that writes coding agents' config and syncs skills, hooks
 - A `catch` that swallows an error says why in one line.
 - A fallback needs a caller that produces that input.
 - If a change contradicts a statement in a doc, fix that statement in the same commit. Docs describe the current state.
+- `docs/STRUCTURE.md` lists every docs page with its kind, its word budget and what it holds. Read it before you add or move a page, and keep a fact on the one page that holds it.

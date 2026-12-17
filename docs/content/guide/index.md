@@ -1,31 +1,31 @@
 ---
-title: Introduction to skillrc
-description: skillrc writes coding agents' config files and syncs skills, hooks and MCP servers into them from git, npm and local folders.
+title: Introduction
+description: Choose the right skillrc entry for syncing skills, editing agent config files, or translating MCP and hook definitions.
 navigation.order: 1
-navigation.title: Introduction
 icon: i-lucide-book-open
 ---
 
-skillrc keeps several coding agents on the same skills, hooks and MCP servers. Your program says where they come from; skillrc fetches them, links each skill into every agent's skills folder, and writes each server and hook into the agent's own config file.
+skillrc is a library for syncing coding agents' skills, hooks and MCP servers from git, npm and local folders. It has no CLI, parses no arguments, and reads no config file of its own.
 
-```ts
-import { sync } from "skillrc/sync";
+The package ships three **entries**, separate import paths with no root export, so you load only what you use.
 
-const report = await sync(places, host, { dryRun: true });
+```sh pm
+pnpm add skillrc fleethosts
 ```
 
-skillrc is a library with no CLI. It parses no arguments and reads no config file of its own. [fleetrc](https://github.com/words-with-agents/fleetrc) is the CLI built on it.
+| Entry | Purpose | Guides | Reference |
+| --- | --- | --- | --- |
+| `skillrc/io` | Config editors, git and npm caches, archives, locks, links, hashes | [Config files](/guide/config-files), [Fetching](/guide/fetching) | [`skillrc/io`](/reference/io) |
+| `skillrc/definitions` | MCP translators, hook validators and writers, Codex model budgets | [MCP and hooks](/guide/definitions) | [`skillrc/definitions`](/reference/definitions) |
+| `skillrc/sync` | Sync engine, state, revisions, fork/merge helpers, team checks | [Run a sync](/guide/sync), [Coding agents](/guide/agents) | [`skillrc/sync`](/reference/sync) |
 
-## Three entries
+## When to use something else
 
-| Import | What it holds |
-| --- | --- |
-| `skillrc/io` | [Config files](/guide/config-files) and [fetching](/guide/fetching): JSON, JSONC and TOML edits that keep comments, git and npm fetches, the git cache, locks, tar, hashes, links |
-| `skillrc/definitions` | [Definitions](/guide/definitions): hook and MCP server files, and their translation into each agent's format |
-| `skillrc/sync` | [Sync](/guide/sync): the engine that runs a plan, and the state it keeps between runs |
+- Use [fleetrc](https://github.com/words-with-agents/fleetrc) when you want a ready-made CLI.
+- Import `skillrc/io` or `skillrc/definitions` alone when you only edit config files or translate definitions.
 
-Every function that reads or writes your program's files takes a `Places` first: your program's name and its folders. It comes from [fleethosts](https://github.com/words-with-agents/fleethosts). skillrc names no program of its own. Scratch files, records, git refs and environment variables all take your program's name.
+## Next
 
-The entries are built one file per module and marked free of side effects. A bundler that takes one helper from `skillrc/io` doesn't load the npm, tar and git code beside it.
-
-Start with [Installation](/guide/installation), or read the [API reference](/reference/api).
+- [Quick start](/guide/installation), link a local skill in four steps
+- [Run a sync](/guide/sync), build a plan and a host
+- [API reference](/reference/api), `Places`, errors, variables and limits

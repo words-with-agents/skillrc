@@ -1,11 +1,14 @@
 ---
-title: Coding agents
-description: Tell coding agents how your program syncs, and let them test a sync without touching the machine's agents.
+title: Brief a coding agent and test a sync
+navigation.title: Coding agents
+description: Brief coding agents in AGENTS.md and test sync code inside an isolated temporary home with node --test.
 navigation.order: 7
 icon: i-lucide-bot
 ---
 
-A coding agent that works on a program built on skillrc needs three facts: where the state is, which files a sync may write, and how to test without the user's agents. Put them in `AGENTS.md`:
+Put these rules in `AGENTS.md` for coding agents working on your tool: where `SyncHost` and state live, which helpers edit configs, and how tests avoid the machine's agents.
+
+## Add sync rules to AGENTS.md
 
 ```md [AGENTS.md]
 ## Sync
@@ -19,35 +22,87 @@ A coding agent that works on a program built on skillrc needs three facts: where
 - Tests never touch the machine's agents. Every folder, HOME and git's config included, is a temp one.
 ```
 
-## Testing without the user's agents
+## Test a sync in a temporary home
 
-Build the `Places` in a temporary folder, and point every variable an agent or git reads there too. skillrc's own engine tests do this:
+Point `HOME`, XDG, agent config and git config variables at a temporary folder, then pass a frozen `Places` inside it. Return a target under that temp home from `host.targets`. A local source (or bare git repo on disk) avoids the network.
 
-```ts
-import { mkdtempSync, realpathSync } from "node:fs";
+```ts [isolated.test.ts]
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { vi } from "vitest";
+import { test } from "node:test";
+import { type LocalSource, sync, type SyncHost } from "skillrc/sync";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "mytool-")));
-const home = join(root, "home");
-vi.stubEnv("HOME", home);
-vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
-vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
-vi.stubEnv("CODEX_HOME", join(home, ".codex"));
-vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+test("sync stays inside a temp home", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mytool-")));
+  const home = join(root, "home");
+  const sourceDir = join(root, "skills");
+  mkdirSync(join(sourceDir, "standup"), { recursive: true });
+  writeFileSync(join(sourceDir, "standup", "SKILL.md"), "---\nname: standup\ndescription: Standup\n---\nBody.\n");
 
-const places = Object.freeze({
-  program: "mytool",
-  state: join(root, "state"),
-  config: join(root, "config"),
+  const prev = { ...process.env };
+  Object.assign(process.env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    CODEX_HOME: join(home, ".codex"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+  });
+
+  try {
+    const places = Object.freeze({ program: "mytool", state: join(root, "state"), config: join(root, "config") });
+    const mine: LocalSource = { kind: "local", id: "mine", local: sourceDir, adopt: false, update: "auto", origin: "test.json" };
+    const target = join(home, ".claude", "skills");
+    const host: SyncHost = {
+      load: async () => ({
+        name: "test.json",
+        plan: { root: { file: "test.json", agents: ["claude-code"], sources: [mine], forks: {}, hooks: [] }, sources: [mine], warnings: [] },
+      }),
+      targets: async () => [{ dir: target, agents: ["claude-code"] }],
+      formerTargets: () => [],
+      kinds: {},
+      command: "mytool",
+      version: "1.0.0",
+    };
+
+    const report = await sync(places, host);
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.skills.added, ["standup"]);
+    assert.equal(existsSync(join(target, "standup", "SKILL.md")), true);
+  } finally {
+    process.env = prev;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 ```
 
-A `SyncHost` whose `targets` returns one folder under `home` stands in for an agent. A local source or a bare git repository in `root` stands in for a remote.
+```sh
+node --test isolated.test.ts
+```
 
-Two variables shorten waits in tests: `<PROGRAM>_LOCK_WAIT_MS` sets how long `withSyncLock` waits for a running sync, and `<PROGRAM>_SYNC_TIMEOUT_MS` sets the limit on a whole sync.
+```text [Output]
+✔ sync stays inside a temp home (32.214817ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 350.214695
+```
 
-## Markdown copies
+Shorten waits in tests with `<PROGRAM>_LOCK_WAIT_MS` and `<PROGRAM>_SYNC_TIMEOUT_MS`; see [Environment variables](/reference/api#environment-variables).
 
-Every page on this site has a raw Markdown copy at `/raw/<page>.md`, such as `/raw/guide/sync.md`, and a full index at `/llms.txt`.
+## Read these docs as Markdown
+
+Every page has a raw Markdown copy at `/raw/<page>.md` (such as `/raw/guide/sync.md`) and an index at `/llms.txt`.
+
+## Next
+
+- [Run a sync](/guide/sync), wire a real `SyncHost` and plan
+- [API reference](/reference/api), every environment variable and timeout
