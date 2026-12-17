@@ -26,7 +26,7 @@ Every function that reads or writes a program's own files takes a `Places`: the 
 ```ts
 import { standardPlaces } from "fleethosts/places";
 
-// { program: "mytool", state: "~/.local/state/mytool", config: "~/.config/mytool" }
+// { program: "mytool", state: "/home/me/.local/state/mytool", config: "/home/me/.config/mytool" }
 const places = standardPlaces("mytool");
 ```
 
