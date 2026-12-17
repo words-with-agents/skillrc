@@ -20,13 +20,13 @@ flowchart LR
   G --> H["Write and send report"]
 ```
 
-Each source checkpoints `state.json` after fetching. Target write errors isolate per folder, and `formerTargets` keep skills while a `replacementTargets` folder lacks a usable copy. Interrupted plan hooks stay due in `state.hooksDue` for the next run, and `host.beforeReport` runs under the lock before `last-run.json`, `report.run` and `hub`.
+Each source checkpoints `state.json` after fetching. A target folder that cannot be written is an error in the report and does not stop the others. A folder in `formerTargets` keeps a skill while a `replacementTargets` folder has no usable copy of it. Interrupted [plan hooks](/reference/sync#plan-and-sources) stay due in `state.hooksDue` for the next run. Last, still under the lock, `host.beforeReport` runs, the report is written to `<state>/last-run.json`, the plan's `root.report.run` command gets it as JSON on stdin, and it is POSTed to the `root.hub` URL when the plan names one.
 
 ## The store and shadowing
 
 The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `npm`, `index`) in `live/<name>`, `base/<name>` and `upstream/<name>`. Working `clone` and `local` sources link in place so edits appear immediately.
 
-When a later source defines a skill, file or MCP server that an earlier one already provides, **shadowing** lets the first source win. Names differing only in case or Unicode form count as one, matching macOS and Windows folders. Losers appear in `report.shadowed` as `{ skill, winner, loser }`; upstream case or Unicode renames appear in `report.renamed` as `{ from, to }`.
+When a later source defines a skill, file or MCP server that an earlier one already provides, **shadowing** lets the first source win. Skill names differing only in case or Unicode form count as one, matching macOS and Windows folders (files fold case on macOS and Windows only; MCP server names match exact case). Losers appear in `report.shadowed` as `{ skill, winner, loser }`; upstream case or Unicode renames appear in `report.renamed` as `{ from, to }`.
 
 ```ts
 import { standardPlaces } from "fleethosts/places";
@@ -56,6 +56,8 @@ const host: SyncHost = {
 
 const report = await sync(places, host);
 ```
+
+`report.shadowed` lists the loser:
 
 ```json [Output]
 [
@@ -91,7 +93,7 @@ const report = await sync(places, host);
 
 ## The sync lock
 
-The **sync lock** (`<state>/sync.lock`) allows one sync or state command at a time. It records pid, command, start time, `at`, host, boot id, pid namespace, `uptime` and Linux `ticks`. Calling `takeLock` creates it atomically and throws `LockHeldError` while held. A concurrent `sync` or unrelated `withSyncLock` in the same process hits the lock, while a `sync` inside `withSyncLock` shares it.
+The **sync lock** (`<state>/sync.lock`) allows one sync or state command at a time. Calling `takeLock` creates it atomically and throws `LockHeldError` while held. A concurrent `sync` or unrelated `withSyncLock` in the same process hits the lock, while a `sync` inside `withSyncLock` shares it.
 
 A lock breaks with a warning when:
 

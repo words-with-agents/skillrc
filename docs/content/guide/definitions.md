@@ -117,7 +117,7 @@ const events = parseHookFile("claude-code", text, "hooks.json");
 
 ### Hand definitions to a sync
 
-Attach definitions under `files`: `mcp["*"]` targets every agent, and `agentHooks` keys files by agent id. Only root plan sources may provide them (both run commands), and an agent gets them only when `host.kinds` has a matching cell.
+Attach definitions under `files`: `mcp["*"]` targets every agent, and `agentHooks` keys files by agent id. Only root plan sources may provide them (both run commands), and an agent gets them only when `host.kinds` configures `mcp` or `agentHooks` for it (see [`AgentKinds`](/reference/sync#synchost-and-agentkinds)).
 
 ```ts
 import type { LocalSource } from "skillrc/sync";

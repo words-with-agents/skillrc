@@ -14,7 +14,7 @@ Call `sync(places, host, options?)` to fetch sources, link skills and files, mer
 ::steps
 ### Build a plan
 
-A **source** supplies skills, files and definitions in one of five kinds: `git`, `npm` and `index` copy into the [store](/concepts/sync#the-store-and-shadowing), while `clone` and `local` link in place. A [**plan**](/reference/sync#plan-and-sources) holds `root` (the user's manifest), `sources` (root first, then extended files), `warnings` and optional `failed`.
+A **source** supplies skills, files and definitions in one of five kinds: `git`, `npm` and `index` copy into the [store](/concepts/sync#the-store-and-shadowing), while `clone` and `local` link in place. A [**plan**](/reference/sync#plan-and-sources) is what your host read from the user's config. It holds `root` (that file's path, agents, forks and hooks), `warnings` and an optional `failed`. Its `sources` lists the root file's first, then those of each file it extends.
 
 ```ts
 import { standardPlaces } from "fleethosts/places";
@@ -48,7 +48,7 @@ const plan: Plan = {
 
 ### Write a host
 
-A [**host**](/reference/sync#synchost-and-agentkinds) (`SyncHost`) loads the plan, names your command, and lists each **target** (an agent's global skills folder) plus `kinds`. Agents omitted from `kinds` still receive skills.
+A [**host**](/reference/sync#synchost-and-agentkinds) (`SyncHost`) loads the plan, names your command, and lists each **target** (an agent's global skills folder). Its `kinds` map says where each agent reads instructions, subagents, commands, MCP servers and hooks. An agent omitted from `kinds` still receives skills, and nothing else.
 
 ```ts
 import type { SyncHost } from "skillrc/sync";
@@ -74,7 +74,7 @@ const host: SyncHost = {
 
 ### Preview with a dry run
 
-A **dry run** takes no lock, writes only in scratch space, and fails where a real run would. After a commit adds `changelog` to a synced `team` source, a dry run with `places` and `host` prints the added skill.
+A **dry run** takes no lock, fetches into a scratch cache, and writes no state or agent files. It still reports source fetch and target permission errors. After a commit adds `changelog` to a synced `team` source, a dry run with `places` and `host` prints the added skill.
 
 ```ts
 import { sync } from "skillrc/sync";
@@ -98,14 +98,14 @@ const report = await sync(places, host);
 if (!report.ok) console.error(report.errors.join("\n"));
 ```
 
-Syncing `team` and `mine` writes `/home/me/.claude`.
+After that dry run, syncing `team` alone writes `/home/me/.claude`:
 
 ```text [/home/me/.claude]
 skills/
   .mytool-manifest.json
-  Changelog -> /home/me/.local/state/mytool/store/team/live/Changelog
+  changelog -> /home/me/.local/state/mytool/store/team/live/changelog
   code-review -> /home/me/.local/state/mytool/store/team/live/code-review
-  standup -> /home/me/skills/standup
+  release-notes -> /home/me/.local/state/mytool/store/team/live/release-notes
 ```
 ::
 
@@ -167,7 +167,7 @@ const applied = await sync(places, review, { apply: "team" });
 
 ## CLI commands in messages
 
-The library has no CLI, flags or exit codes. Its messages still name `<program> sync`, `<program> merge <name>`, `<program> list`, `<program> diff <name>`, `<program> agents`, `--offline`, `--dry-run` and `--copy`. Provide them if you print its messages.
+The library has no CLI, flags or exit codes. Its messages still name `<program> init`, `<program> sync`, `<program> merge <name>`, `<program> list`, `<program> diff <name>`, `<program> agents`, `--offline`, `--dry-run` and `--copy`. Provide them if you print its messages.
 
 ## Lock state commands
 

@@ -6,7 +6,7 @@ navigation.order: 7
 icon: i-lucide-bot
 ---
 
-Put three rules in `AGENTS.md` for coding agents working on your tool: where state lives, which helpers edit configs, and how tests avoid the machine's agents.
+Put these rules in `AGENTS.md` for coding agents working on your tool: where `SyncHost` and state live, which helpers edit configs, and how tests avoid the machine's agents.
 
 ## Add sync rules to AGENTS.md
 

@@ -58,7 +58,7 @@ true [ 'standup' ]
 ```
 ::
 
-## Three entries
+## Three import paths
 
 skillrc has no CLI. Pass your program's name and folders so it writes under that name only.
 
@@ -75,5 +75,3 @@ Parse MCP servers and hooks per agent
 Sync sources, link skills, merge configs, keep state
 :::
 ::
-
-A dry run writes only to a scratch folder and fails where a real run would.

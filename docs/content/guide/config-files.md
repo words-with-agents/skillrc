@@ -5,7 +5,7 @@ navigation.order: 4
 icon: i-lucide-file-cog
 ---
 
-Agents store settings in JSON, JSONC and TOML files that users edit by hand. One call updates a key or table while keeping comments, key order, layout, BOM, `\r\n` endings and file mode.
+Agents store settings in JSON, JSONC and TOML files that users edit by hand. `editConfigFile` updates a JSON or JSONC file in one call while keeping comments, key order, layout, BOM, `\r\n` endings and file mode; `setTomlTable` edits TOML tables in strings while keeping comments, key order and `\r\n` endings.
 
 ## Before you start
 
@@ -88,7 +88,7 @@ The call never throws for an uneditable file. Check `result.changed`, `result.sk
 
 ### Read without writing
 
-Call `readConfigFile(file, format?)` for `{ root }`, `{ error }` on invalid text, or `{}` when missing. Calling `valueAt(root, path)` returns `undefined` at the first missing key, or here `servers`.
+Call `readConfigFile(file, format?)` for `{ root }`, `{ error }` on invalid text, or `{}` when missing. `valueAt(root, path)` walks the path and returns the value there, `servers` in the example below, or `undefined` at the first missing key.
 
 ```ts
 import { readConfigFile, valueAt } from "skillrc/io";

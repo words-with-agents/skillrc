@@ -9,7 +9,7 @@ icon: i-lucide-file-code
 
 ## Config editors
 
-See [Edit config files](/guide/config-files). The entry does not export a named type for `editConfigFile`'s return object.
+See [Edit config files](/guide/config-files).
 
 ```ts
 function editConfigFile(
@@ -51,7 +51,7 @@ function replaceIfUnchanged(
 | `format` | By extension: `"jsonc"` for `.jsonc`, else strict `"json"` |
 | `create` / `mode` | `false` (missing sets `skipped`); created file mode `0o600` (existing kept) |
 | `dryRun` / `lock` / `staleMs` | `false` (no lock/write); `true` (`<file>.lock`); `10_000` ms |
-| `editConfigFile` | Never throws; follows symlinks; `[]` writes nothing. `skipped`: busy lock, concurrent edit, or missing without `create`. `error`: invalid JSON, repeated key, dangling link, or unplaceable edit. |
+| `editConfigFile` | Never throws for uneditable files; follows symlinks; `[]` writes nothing. `skipped`: busy lock, concurrent edit, or missing without `create`. `error`: invalid JSON, repeated key, dangling link, lock failure, or unplaceable edit. |
 | `readConfigFile` / `valueAt` | Prototype-free `{ root }`, `{ error }`, or `{}`; walks `path` to first missing key |
 | `lockFile` / `readText` / `replaceIfUnchanged` | Takes `<file>.lock` (`undefined` if busy); reads UTF-8; renames temp only if unchanged |
 
@@ -131,7 +131,7 @@ function withGitTree<T>(repo: string, commit: string, read: (dir: string) => Pro
 
 ## npm and archives
 
-Registry order is `registry`, `npm_config_registry`, `NPM_CONFIG_REGISTRY`, then `https://registry.npmjs.org` (`.npmrc` is never read). `NPM_TOKEN` goes to the registry and same-origin tarballs unless `sendToken: false`. Tarballs missing `integrity` or `shasum`, archive links and escaping paths are refused before reading bodies. See [Limits and timeouts](/reference/api#limits-and-timeouts).
+Registry and token variables follow [Environment variables](/reference/api#environment-variables) (`.npmrc` is never read). Every tarball is checked against the registry's `integrity` or `shasum` after download, and missing hashes are refused. Archive links and escaping paths are refused before reading entry bodies. See [Limits and timeouts](/reference/api#limits-and-timeouts).
 
 ```ts
 function fetchNpm(
@@ -148,6 +148,10 @@ function createCappedFetch(
   budget?: FetchBudget,
   original?: typeof fetch,
 ): typeof fetch;
+interface FetchBudget {
+  before(url: string): string | undefined;
+  after(url: string, body: Uint8Array, unpacked: Buffer | undefined): string | undefined;
+}
 function guardedFetch(problem: (url: string) => string | undefined, base?: typeof fetch): typeof fetch;
 function readTarFiles(places: Places, archive: Uint8Array): Map<string, { bytes: Uint8Array; execute: number }>;
 function tarFileSizes(places: Places, tar: Uint8Array): { name: string; size: number }[];
@@ -163,7 +167,7 @@ function zipEntries(places: Places, zip: Uint8Array): Generator<{ name: string; 
 
 ## Sync locks
 
-See [The sync lock](/concepts/sync#the-sync-lock). `takeLock`'s options type is not exported.
+See [The sync lock](/concepts/sync#the-sync-lock).
 
 ```ts
 function takeLock(
@@ -173,7 +177,23 @@ function takeLock(
   options?: { staleBecause?: (holder: unknown) => string | undefined },
 ): string | undefined;
 function lockText(command?: string): string;
-function readLock(file: string): { text: string; holder: Record<string, unknown> } | undefined;
+function readLock(file: string):
+  | {
+      text: string;
+      holder: {
+        pid: number;
+        command?: string;
+        started?: number;
+        at: number;
+        host?: string;
+        boot?: string;
+        ns?: string;
+        uptime?: number;
+        ticks?: number;
+        empty?: boolean;
+      };
+    }
+  | undefined;
 function syncRunning(places: Places): boolean;
 const LOCK_MAX_AGE_MS: number; // 7_200_000 (2 hours)
 ```
@@ -188,6 +208,20 @@ const LOCK_MAX_AGE_MS: number; // 7_200_000 (2 hours)
 See [What skillrc owns](/concepts/ownership).
 
 ```ts
+interface EntryRecord { file: string; key: string; hash: string }
+interface DesiredLink { name: string; target: string; source: string; root?: string }
+interface TargetReport {
+  dir: string;
+  created: string[];
+  replaced: string[];
+  removed: string[];
+  foreign: string[];
+  skipped?: string;
+  former?: boolean;
+  warnings: string[];
+  errors: string[];
+}
+
 function decideEntry(state: {
   file: string;
   key: string;
@@ -205,7 +239,15 @@ function linkTargetDir(
 ): TargetReport;
 function readTargetManifest(places: Places, dir: string, warnings?: string[]): { version: 1; links: Record<string, unknown> };
 function recordFile(places: Pick<Places, "program">): string;
-function makeLink(places: Places, link: DesiredLink, path: string, copy: boolean): { kind: string; dropped: unknown[] };
+function makeLink(
+  places: Places,
+  link: Pick<DesiredLink, "target" | "root">,
+  path: string,
+  copy: boolean,
+): {
+  kind: "symlink" | "junction" | "copy";
+  dropped: { path: string; reason: "outside" | "nothing" | "loop" | "again" }[];
+};
 function linkTarget(path: string): string;
 function removeLink(path: string): void;
 ```

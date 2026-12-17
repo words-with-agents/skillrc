@@ -30,7 +30,16 @@ Wait for it, run `{ dryRun: true }` (takes no lock), or check `syncRunning(place
 Pass `{ format: "jsonc" }` to allow comments in `.json` files, and `{ create: true }` to create missing files from `{}`.
 
 ```ts
-editConfigFile(places, "/home/me/settings.json", () => edits, { format: "jsonc", create: true });
+import { standardPlaces } from "fleethosts/places";
+import { editConfigFile } from "skillrc/io";
+
+const places = standardPlaces("mytool");
+editConfigFile(
+  places,
+  "/home/me/settings.json",
+  () => [{ path: ["theme"], value: "dark" }],
+  { format: "jsonc", create: true },
+);
 ```
 
 ## `is written inline` and `is written with dotted keys`

@@ -23,13 +23,13 @@ Set up skillrc to sync a local skills folder into Claude Code following https://
 pnpm add skillrc fleethosts
 ```
 
-`fleethosts` provides `standardPlaces`, which builds **places**: your program's name with its absolute `state` and `config` folders. Every file function in skillrc takes `places` first. It names records, locks, git refs and variables after `places.program`.
+`fleethosts` provides `standardPlaces`, which builds **places**: your program's name with its absolute `state` and `config` folders. Every function that uses your program's folders or name takes `places` first. It names records, locks, git refs and variables after `places.program`.
 
 ### Create a local skill folder
 
-Make `/home/me/skills/standup/SKILL.md`:
+Make `~/skills/standup/SKILL.md`:
 
-```md [/home/me/skills/standup/SKILL.md]
+```md [~/skills/standup/SKILL.md]
 ---
 name: standup
 description: Write my standup note
@@ -39,7 +39,7 @@ Three lines: done, next, blocked.
 
 ### Write a sync script
 
-Create `sync.ts` to link `/home/me/skills` into `/home/me/.claude/skills`:
+Create `sync.ts` to link `~/skills` into `~/.claude/skills`:
 
 ```ts [sync.ts]
 import { homedir } from "node:os";
@@ -84,7 +84,7 @@ You see:
 true [ 'standup' ]
 ```
 
-`/home/me/.claude/skills` now holds the link and skillrc's manifest:
+`~/.claude/skills` now holds the link and skillrc's [link manifest](/concepts/ownership#link-manifests-and-foreign-files), the record of the links it made. On this machine the home folder is `/home/me`:
 
 ```text [/home/me/.claude/skills]
 .mytool-manifest.json

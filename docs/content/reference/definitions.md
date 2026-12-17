@@ -60,6 +60,7 @@ function wholeReference(template: Template): string | undefined;
 ```ts
 const HOOK_DEF_AGENTS = ["claude-code", "codex", "grok", "gemini-cli", "cursor"] as const;
 type HookDefAgent = (typeof HOOK_DEF_AGENTS)[number];
+interface CodexSlot { name: string; event: string; index: number }
 
 function parseHookFile(agent: HookDefAgent, text: string, file?: string): HookEvents;
 function claudePluginFiles(places: Places, definitions: Record<string, HookEvents>): Record<string, string>;
@@ -75,7 +76,7 @@ function hookMark(places: Places): string;
 
 | Function | Behaviour |
 | --- | --- |
-| `parseHookFile` | Validates events, handlers and optional positive-integer `version`; throws `HookFileError` (`file` default `"the hooks file"`) |
+| `parseHookFile` | Validates events, handlers and allowed top-level keys (`description` for Claude Code/Codex; positive-integer `version` for Cursor); throws `HookFileError` (`file` default `"the hooks file"`) |
 | `claudePluginFiles` | Returns `.claude-plugin/plugin.json` and `hooks/hooks.json`, or `{}` when empty |
 | `codexHooksWith` | Updates Codex `hooks.json` without shifting other owners' groups; returns `{ file, changed, slots, review }`; throws `HookFileError` on invalid `current` |
 | `grokHookFiles` / `hookMark` | Returns `<program>-<name>.json` files (throws `HookFileError` on bad name); returns `places.legacyHookMark` or `x-hook-owner:<program>` |
@@ -83,19 +84,36 @@ function hookMark(places: Places): string;
 ## `codexModelWith`
 
 ```ts
+interface CodexModelDefaults {
+  contextWindow?: number;
+  autoCompact?: number;
+  reasoning?: string;
+  verbosity?: "low" | "medium" | "high";
+  toolOutput?: number;
+}
+
+// not exported: shown for the shape
+interface CatalogOverrides {
+  context_window?: number | null;
+  max_context_window?: number | null;
+  auto_compact_token_limit?: number | null;
+  default_reasoning_level?: string | null;
+  default_verbosity?: string | null;
+  truncation_policy?: { mode: string; limit: number };
+}
+
+interface CatalogModel extends CatalogOverrides {
+  supported_reasoning_levels?: readonly { effort: string }[];
+  support_verbosity?: boolean;
+}
+
 function codexModelWith<T extends CatalogModel>(
   model: T,
-  defaults: {
-    contextWindow?: number;
-    autoCompact?: number;
-    reasoning?: string;
-    verbosity?: "low" | "medium" | "high";
-    toolOutput?: number;
-  },
-): T;
+  defaults: CodexModelDefaults,
+): Omit<T, keyof CatalogOverrides> & CatalogOverrides;
 ```
 
-Copies one Codex catalog entry with requested token budgets (`contextWindow`, `autoCompact`, `toolOutput`) and defaults (`reasoning`, `verbosity`), leaving omitted fields unchanged. Throws `RangeError` for non-positive/non-integer budgets, `contextWindow` over model capacity, `autoCompact` over 90% of the window, or unsupported `reasoning`/`verbosity`.
+Copies one Codex catalog entry, setting `context_window` and `max_context_window` (`contextWindow`), `auto_compact_token_limit` (`autoCompact`), `default_reasoning_level` (`reasoning`), `default_verbosity` (`verbosity`), and `truncation_policy` (`toolOutput`, in tokens), leaving omitted fields unchanged. Throws `RangeError` for non-positive/non-integer budgets, `contextWindow` over model capacity, `autoCompact` over 90% of the window, or unsupported `reasoning`/`verbosity`.
 
 ## Per-agent MCP formats
 
@@ -104,7 +122,7 @@ Paths and keys below are defaults; `mcpEntries` does not know them, and a sync r
 | Agent | Default file and key | Local / Remote shape | Reference | Skipped when |
 | --- | --- | --- | --- | --- |
 | `claude-code` | `~/.claude.json`, `mcpServers` | `type: "stdio"`, `command`, `args`, `env` / `type`, `url`, `headers` | `${NAME}` | Sets `cwd` |
-| `codex` | `~/.codex/config.toml`, `mcp_servers` | `command`, `args`, `env`, `env_vars`, `cwd` / `url`, `bearer_token_env_var`, `env_http_headers` | none | SSE; var in `url`/`command`/`args`/`cwd`; mixed header (except `Bearer ${VAR}` in `Authorization`); renamed env var |
+| `codex` | `~/.codex/config.toml`, `mcp_servers` | `command`, `args`, `env`, `env_vars`, `cwd` / `url`, `bearer_token_env_var`, `env_http_headers` | none | SSE; var in `url`/`command`/`args`/`cwd`; mixed header (except `Bearer ${VAR}` in `Authorization`); env var not `"${<key>}"` |
 | `cursor` | `~/.cursor/mcp.json`, `mcpServers` | `type: "stdio"`, `command`, `args`, `env` / `url`, `headers` | `${env:NAME}` | Sets `cwd` |
 | `gemini-cli` | `~/.gemini/settings.json`, `mcpServers` | `command`, `args`, `env`, `cwd` / `httpUrl` (HTTP) or `url` (SSE), `headers` | `$NAME` (`${NAME}` before name chars) | — |
 | `github-copilot` | `~/.copilot/mcp-config.json`, `mcpServers` | `type: "local"`, `command`, `args`, `env`, `cwd?`, `tools: ["*"]` / `type`, `url`, `headers`, `tools: ["*"]` | `${NAME}` | — |

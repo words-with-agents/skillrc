@@ -50,15 +50,15 @@ interface Plan {
 }
 ```
 
-Every source has `id`, `update` (`"auto" | "review"`), `origin`, and optional `via`, `skills`, `include`, `exclude`, `files` (`instructions`, `subagents`, `commands`, `mcp` under `"*"`, `agentHooks` by agent id). While `failed` is set, missing sources keep their last links. Calling `isVendored(source)` returns `true` for `git`, `npm` and `index`. Each `Hook` matches `<source>:<glob>` (or `*:<glob>`), receives report JSON on stdin, and turns a non-zero exit into an error.
+Every source has `id`, `update` (`"auto" | "review"`), `origin`, and optional `via`, `skills`, `include`, `exclude`, `files` (`instructions`, `subagents`, `commands`, `mcp` under `"*"`, `agentHooks` by agent id). While `failed` is set, missing sources keep their last links. Calling `isVendored(source)` returns `true` for `git`, `npm` and `index`. A **plan hook** (`root.hooks`, `{ name, run, on }`) runs its `run` command in a shell after a sync changed files that match an `on` pattern, `<source>:<glob>` or `*:<glob>`. The command gets the report as JSON on stdin, and a non-zero exit is an error in the report.
 
 | Kind | Fields | Behaviour |
 | --- | --- | --- |
 | `git` | `git`, `ref?` | Git cache, vendored in `<state>/store/<id>` |
 | `npm` | `npm`, `registry?`, `sendToken` | Registry tarball, vendored in store |
 | `index` | `index` | `/.well-known/agent-skills/index.json` or `/.well-known/skills/index.json`, vendored |
-| `clone` | `git`, `ref?`, `path`, `adopt`, `followLinks` | Working clone (fetch + fast-forward), linked in place |
-| `local` | `local`, `adopt` | Local folder, linked in place |
+| `clone` | `git`, `ref?`, `path`, `adopt`, `followLinks` | Working clone at `path` (fetch + fast-forward), linked in place; `followLinks: true` also follows links that lead out of the clone |
+| `local` | `local`, `adopt` | Local folder, linked in place; `adopt: true` makes it the personal source that `forkSkill` and `adoptSkill` move skills into |
 
 ## `SyncHost` and `AgentKinds`
 
@@ -99,7 +99,7 @@ interface AgentKinds {
 
 | Member | Notes |
 | --- | --- |
-| `load` | Runs inside the lock; throw to abort. `cacheRoot` is set only in an online dry run. |
+| `load` | Runs inside the lock in a real sync; throw to abort. `cacheRoot` is set only in an online dry run: fetch any remote file the plan extends into it, so the real cache does not move. |
 | `targets` / `formerTargets` / `replacementTargets?` | Active targets, old folders to prune, and replacements keeping former links while a replacement lacks a copy |
 | `kinds` | Per-agent file, MCP and hook cells (`plugin` Claude Code, `file` Codex, `entries` Gemini CLI/Cursor, `files` Grok) |
 | `notes?` / `beforeReport?` | Real sync only; `beforeReport` runs under the lock after hooks and before saving/sending report |
@@ -112,12 +112,12 @@ interface AgentKinds {
 | `version`, `host`, `program`, `manifest` | `1`, hostname, `{ name, version }`, `host.load` name |
 | `startedAt`, `finishedAt`, `dryRun`, `offline`, `ok` | ISO strings, mode flags; `ok` is `errors.length === 0` |
 | `previewLimitations?` | `string[]` of unmodeled dry-run effects |
-| `sources` | `status`: `installed` \| `updated` \| `unchanged` \| `held` \| `review` \| `error` \| `offline`; `from?`, `to?`, `changed`, `pending`, `edited`, `added`, `updated`, `removed`, `error?`, `warnings` |
+| `sources` | `id`, `kind`, `status` (`installed` \| `updated` \| `unchanged` \| `held` \| `review` \| `error` \| `offline`), `from?`, `to?`, `changed`, `held?`, `pending`, `edited`, `added`, `updated`, `removed`, `error?`, `warnings` |
 | `skills` | `{ total, names, added, removed, updated }` |
 | `files` | `{ total, links, added, updated, replaced?, removed, adopted, foreign }` |
 | `entries?` | Optional; `{ total, added, updated, removed, adopted, held, foreign, review, skipped }` |
 | `shadowed`, `renamed` | `{ skill, winner, loser }[]` (later source loses); `{ from, to }[]` (case or Unicode rename) |
-| `edited`, `held`, `pending` | Local edits; held sources; unapplied updates (`reason: "review" \| "edited" \| "fork"`) |
+| `edited`, `held`, `pending` | Local edits; held sources and unresolved conflicts; unapplied updates (`reason: "review" \| "edited" \| "fork"`) |
 | `targets`, `hooks`, `warnings`, `errors` | `TargetReport[]`; `{ name, matched, code, output }[]` (last 8,000 chars); note and failure lists |
 
 ## State, revisions and `withSyncLock`
@@ -134,7 +134,7 @@ function withSyncLock<T>(places: Places, command: string, work: () => Promise<T>
 | --- | --- |
 | `loadState` | Reads `<state>/state.json`; missing/corrupt/unknown-version reads empty (`backupInvalid: true` copies to `<state>/backup`) |
 | `saveState` / `sweepJsonTemps` | Atomic state write; removes stale temp files from dead local pids or >60 minutes old |
-| `skillRevisions` | Pure state read; `status` is `current`, `review`, `retained`, or `conflict` (adds `pendingSince` / `conflicts`). `installed` and `upstream` hold git commit or npm version, or `null` when unprovable; local edits without newer upstream show `current`. |
+| `skillRevisions` | Pure state read returning `{ name, source: { id, kind }, status, installed, upstream, pendingSince?, conflicts? }[]`; `status` is `current`, `review`, `retained`, or `conflict`. `installed` and `upstream` hold git commit or npm version, or `null` when unprovable; local edits without newer upstream show `current`. |
 | `withSyncLock` | Runs `work` under `<state>/sync.lock`, waiting up to 10 s before `UserError`; nested `sync` shares the lock |
 
 ## Edit helpers
@@ -144,7 +144,7 @@ function withSyncLock<T>(places: Places, command: string, work: () => Promise<T>
 | Command | Function | Behaviour |
 | --- | --- | --- |
 | `fork` | `forkSkill(places, plan, name, { dryRun?, editForks })` | Moves vendored git skill into personal source (`adopt: true`); returns `{ name, from, to, fork, manifest }` |
-| `merge` | `mergeSkill(places, plan, name, { dryRun?, editForks })` | Merges upstream into edited copy or fork, leaving markers on clash; returns merge result + `into` + `manifest?` |
+| `merge` | `mergeSkill(places, plan, name, { dryRun?, editForks })` | Merges upstream into edited copy or fork, leaving markers on clash; returns `{ merged, conflicts, markers?, resolved?, into, manifest? }` |
 | `adopt` | `adoptSkill(places, plan, path, { dryRun? })` | Moves hand-made skill folder into personal source; returns `{ to, name }` |
 | `diff` | `diffSkill(places, plan, name)` / `diffPending(places, plan)` | Diffs local edits or held update; diffs all held updates |
 | `diff mcp/...` | `diffEntry(places, kinds, loadPlan, id)` | Diffs `mcp/<agent>/<server>` against manifest; takes `loadPlan: () => Promise<Plan>` |
@@ -154,6 +154,6 @@ function withSyncLock<T>(places: Places, command: string, work: () => Promise<T>
 
 | Function | Behaviour |
 | --- | --- |
-| `teamGitProblem(spec, cwd?, signal?)` | Async; returns problem if local, git-rewritten to local, or Git redirects disabled, else `undefined` |
+| `teamGitProblem(spec, cwd?, signal?)` | Async; returns problem if local, git-rewritten to local, or Git redirects cannot be disabled, else `undefined` |
 | `teamUrlProblem(url)` / `isRemoteGit(spec, rules?)` | Rejects non-http(s) or local host; checks remote git URL after `UrlRewrite` rules |
 | `getSupportedAgents()`, `detectAgents(options?)`, `listSkills(options?)` | Re-exported from `skills`, with `AgentInfo`: `{ id, name, projectSkillsDir, globalSkillsDir, universal }` |

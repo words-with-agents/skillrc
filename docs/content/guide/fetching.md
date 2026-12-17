@@ -15,7 +15,7 @@ Call `fetchClone` and `fetchNpm` from `skillrc/io` outside the sync engine. Both
 ::steps
 ### Fetch a git repository
 
-Call [`fetchClone`](/reference/io#git-cache) to check out `ref` (or the default branch when `undefined`) into a platform-local cache `root`. Use a platform-local folder because checkouts omit paths the OS cannot write.
+Call [`fetchClone`](/reference/io#git-cache) to check out `ref` (or the default branch when `undefined`) into a cache `root`. Keep `root` on one operating system: a checkout omits the paths its OS cannot write, and a cache hit reuses that checkout.
 
 ```ts
 import { placePaths, standardPlaces } from "fleethosts/places";
@@ -67,12 +67,12 @@ const readOnly = await fetchClone(places, url, "main", root, { readOnly: true })
 ### Handle paths left out of a checkout
 
 - `collisions`: for paths differing only in case or Unicode form, the cache keeps the first in byte order and lists the rest on every OS.
-- `refused`: paths Windows cannot write (`aux.txt`, trailing dots) are omitted on Windows only.
+- `refused`: lists `.git` variants and paths Windows cannot write (`aux.txt`, trailing dots) on every OS. Checkouts omit `.git` variants on every OS and Windows-only names on Windows only.
 - `submodules`: git submodule paths are listed here and stay empty.
 
 ### Download an npm package
 
-Call [`fetchNpm`](/reference/io#npm-and-archives) to unpack `name`, `name@version` or `name@tag` (`latest` default) without install scripts and return `{ dir, version }`. Ranges such as `^2` fail, and cached exact versions skip the network. See [Limits and timeouts](/reference/api#limits-and-timeouts) for size and deadline caps.
+Call [`fetchNpm`](/reference/io#npm-and-archives) to unpack `name`, `name@version` or `name@tag` (`latest` default) without install scripts and return `{ dir, version, packageKey }`. Ranges such as `^2` fail, and cached exact versions skip the network. See [Limits and timeouts](/reference/api#limits-and-timeouts) for size and deadline caps.
 
 ```ts
 import { placePaths } from "fleethosts/places";
