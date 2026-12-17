@@ -98,7 +98,7 @@ const report = await sync(places, host);
 if (!report.ok) console.error(report.errors.join("\n"));
 ```
 
-After that dry run, syncing `team` alone writes `/home/me/.claude`:
+After that dry run, the sync writes `/home/me/.claude`. The listing shows the `team` skills only; `mine` adds `standup` beside them:
 
 ```text [/home/me/.claude]
 skills/
