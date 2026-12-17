@@ -51,7 +51,7 @@ function replaceIfUnchanged(
 | `format` | By extension: `"jsonc"` for `.jsonc`, else strict `"json"` |
 | `create` / `mode` | `false` (missing sets `skipped`); created file mode `0o600` (existing kept) |
 | `dryRun` / `lock` / `staleMs` | `false` (no lock/write); `true` (`<file>.lock`); `10_000` ms |
-| `editConfigFile` | Never throws for uneditable files; follows symlinks; `[]` writes nothing. `skipped`: busy lock, concurrent edit, or missing without `create`. `error`: invalid JSON, repeated key, dangling link, lock failure, or unplaceable edit. |
+| `editConfigFile` | Returns config edit errors in `error`. File I/O and callback errors can throw. Follows symlinks. `[]` writes nothing. `skipped`: busy lock, concurrent edit, or missing without `create`. `error`: invalid JSON, repeated key, dangling link, lock failure, or unplaceable edit. |
 | `readConfigFile` / `valueAt` | Prototype-free `{ root }`, `{ error }`, or `{}`; walks `path` to first missing key |
 | `lockFile` / `readText` / `replaceIfUnchanged` | Takes `<file>.lock` (`undefined` if busy); reads UTF-8; renames temp only if unchanged |
 
