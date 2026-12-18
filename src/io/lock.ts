@@ -1,5 +1,4 @@
 // The sync lock: one sync, or one command that changes state.json, at a time on a state folder.
-import { randomBytes } from "node:crypto";
 import { linkSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { UserError } from "./errors.ts";
@@ -293,7 +292,7 @@ function sweepBreakMarkers(file: string, judge: (holder: LockHolder) => string |
 /** Creates `file` with `text` only if it does not exist, never leaving it half written. */
 export function create(file: string, text: string, link = true): boolean {
   // Unique across machines and containers that share this folder, where pids repeat.
-  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${file}.${process.pid}.${process.getBuiltinModule("node:crypto").randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(temp, text);
   try {
     if (!link) throw Object.assign(new Error("no hard links"), { code: "EPERM" });

@@ -105,6 +105,8 @@ describe("a light import", () => {
     expect(loaded.packages.filter((name) => HEAVY_PACKAGES.includes(name))).toEqual([]);
     // The heavy modules exist under these names, so the check above can fail.
     expect(HEAVY.filter((module) => !existsSync(join(dist, module)))).toEqual([]);
+    const io = closure([join(dist, "io.mjs")]);
+    expect(io.packages.filter((name) => HEAVY_PACKAGES.includes(name))).toEqual([]);
     const sync = closure([join(dist, "sync.mjs")]);
     expect(sync.modules).toEqual(expect.arrayContaining(HEAVY));
     expect(sync.packages).toEqual(expect.arrayContaining(HEAVY_PACKAGES));

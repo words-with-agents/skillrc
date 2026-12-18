@@ -6,7 +6,6 @@
 // jsonc-parser's `modify` is not used for the edits: it moves a comment that trails the last member
 // behind a new one, deletes a neighbour's comments with a removed member, and reformats every
 // member on a one-line object's line. Its offset tree places the edits here instead.
-import { randomBytes } from "node:crypto";
 import {
   closeSync,
   fchmodSync,
@@ -431,7 +430,7 @@ export function replaceIfUnchanged(
   mkdirSync(dirname(target), { recursive: true });
   // Created with the target's mode, so a 0600 file is never readable by others, not even in its
   // copy; the umask can only narrow the mode, which fchmod restores.
-  const temp = `${target}.${places.program}-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
+  const temp = `${target}.${places.program}-${process.pid}-${process.getBuiltinModule("node:crypto").randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(temp, "wx", mode ?? 0o600);
   try {
     if (mode !== undefined) fchmodSync(fd, mode);

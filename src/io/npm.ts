@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { errorMessage } from "./errors.ts";
@@ -183,14 +182,21 @@ function verify(bytes: Uint8Array, dist: Record<string, unknown>, label: string)
   if (typeof dist.integrity === "string") {
     const [algorithm, expected] = dist.integrity.split(/-(.*)/s);
     if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm)) {
-      const actual = createHash(algorithm).update(bytes).digest("base64");
+      const actual = process
+        .getBuiltinModule("node:crypto")
+        .createHash(algorithm)
+        .update(bytes)
+        .digest("base64");
       if (actual !== expected)
         throw new Error(`${label}: tarball integrity mismatch (${algorithm})`);
       return;
     }
   }
   if (typeof dist.shasum === "string") {
-    if (createHash("sha1").update(bytes).digest("hex") !== dist.shasum)
+    if (
+      process.getBuiltinModule("node:crypto").createHash("sha1").update(bytes).digest("hex") !==
+      dist.shasum
+    )
       throw new Error(`${label}: tarball shasum mismatch`);
     return;
   }
@@ -259,7 +265,11 @@ export async function fetchNpm(
   const { name, want } = parseNpmSpec(spec);
   if (!PACKAGE_NAME.test(name)) throw new Error(`npm "${name}" is not a package name`);
   const base = registryUrl(registry);
-  const registryKey = createHash("sha256").update(base).digest("hex");
+  const registryKey = process
+    .getBuiltinModule("node:crypto")
+    .createHash("sha256")
+    .update(base)
+    .digest("hex");
   const registryCache = join(cacheRoot, registryKey);
   const packageKey = `${registryKey}/${name}`;
   const folder = (version: string) => {

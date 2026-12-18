@@ -1,8 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { gunzipSync } from "node:zlib";
-import { Parser, type ReadEntry } from "tar";
 import type { Places } from "fleethosts/places";
+
+const zlib = () => process.getBuiltinModule("node:zlib");
 
 /** A relative `/`-separated path that stays inside the folder it is extracted to, or undefined. */
 function safeRelativePath(raw: string): string | undefined {
@@ -26,7 +26,7 @@ const ENTRY_LIMIT = 50_000;
 /** Unpacks a gzip stream, refusing one that unpacks to more than the limit. */
 export function gunzipCapped(places: Places, gz: Uint8Array): Buffer {
   try {
-    return gunzipSync(gz, { maxOutputLength: UNPACKED_LIMIT });
+    return zlib().gunzipSync(gz, { maxOutputLength: UNPACKED_LIMIT });
   } catch (error) {
     if (error instanceof RangeError)
       throw new Error(
@@ -36,47 +36,197 @@ export function gunzipCapped(places: Places, gz: Uint8Array): Buffer {
   }
 }
 
-/** Entry types that hold a file's bytes, as `skills` extracts them. */
-const FILE_TYPES = new Set(["File", "OldFile", "ContiguousFile"]);
-
 const tooMany = (places: Places) =>
   new Error(`the archive has more than ${ENTRY_LIMIT} entries, over ${places.program}'s limit`);
 
-/** Parser events omit empty metadata, so count at the header boundary instead. */
-const CONSUME_HEADER = Object.getOwnPropertySymbols(Parser.prototype).find(
-  (symbol) => symbol.description === "consumeHeader",
-);
-const END_BLOCK = Buffer.alloc(512);
+interface TarEntry {
+  path: string;
+  type: string;
+  size: number;
+  mode: number;
+  body: Buffer;
+}
+
+interface PaxFields {
+  path?: string;
+  size?: number;
+}
+
+function isZeroBlock(buffer: Buffer, offset: number): boolean {
+  for (let i = offset, end = offset + 512; i < end; i++) {
+    if (buffer[i] !== 0) return false;
+  }
+  return true;
+}
+
+function readTarString(buffer: Buffer, start: number, maxLength: number): string {
+  const limit = start + maxLength;
+  const nul = buffer.indexOf(0, start);
+  const end = nul === -1 || nul > limit ? limit : nul;
+  return buffer.toString("utf8", start, end);
+}
+
+/** Parses an octal or GNU base-256 non-negative header number, throwing on invalid input. */
+function parseTarNumber(buffer: Buffer, start: number, length: number, required = false): number {
+  const first = buffer[start]!;
+  if ((first & 0x80) !== 0) {
+    // High bit set: GNU base-256 big-endian two's complement; bit 6 set marks a negative value.
+    if ((first & 0x40) !== 0) throw new Error("invalid tar header: negative number");
+    let value = BigInt(first & 0x3f);
+    for (let i = 1; i < length; i++) value = (value << 8n) | BigInt(buffer[start + i]!);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new Error("invalid tar header: number outside safe integer range");
+    return Number(value);
+  }
+  let pos = start;
+  const end = start + length;
+  while (pos < end && (buffer[pos] === 0x20 || buffer[pos] === 0x00)) pos++;
+  let value = 0;
+  let digits = 0;
+  while (pos < end) {
+    const byte = buffer[pos]!;
+    if (byte === 0x00 || byte === 0x20) break;
+    if (byte < 0x30 || byte > 0x37) throw new Error("invalid tar header: non-octal digit");
+    value = value * 8 + (byte - 0x30);
+    digits++;
+    pos++;
+  }
+  if (required && digits === 0) throw new Error("invalid tar header: missing checksum");
+  return value;
+}
+
+/** Verifies the header checksum against both unsigned (POSIX) and signed (legacy) byte sums. */
+function verifyChecksum(buffer: Buffer, offset: number): void {
+  let stored: number;
+  try {
+    stored = parseTarNumber(buffer, offset + 148, 8, true);
+  } catch {
+    // Non-octal or empty checksum bytes are a corrupted header.
+    throw new Error("invalid tar header: checksum failure");
+  }
+  let unsigned = 8 * 0x20;
+  let signed = 8 * 0x20;
+  for (let i = 0; i < 512; i++) {
+    if (i >= 148 && i < 156) continue;
+    const byte = buffer[offset + i]!;
+    unsigned += byte;
+    signed += byte < 0x80 ? byte : byte - 0x100;
+  }
+  if (stored !== unsigned && stored !== signed)
+    throw new Error("invalid tar header: checksum failure");
+}
+
+/** Parses POSIX PAX extended header records (`<byte-length> <key>=<value>\n`). */
+function parsePax(body: Buffer): PaxFields {
+  const fields: PaxFields = {};
+  let pos = 0;
+  while (pos < body.length) {
+    const space = body.indexOf(0x20, pos);
+    if (space === -1) break;
+    const length = Number(body.toString("ascii", pos, space));
+    if (!Number.isInteger(length) || length <= space - pos + 1 || pos + length > body.length) break;
+    let end = pos + length;
+    if (body[end - 1] === 0x0a) end--;
+    const eq = body.indexOf(0x3d, space + 1);
+    if (eq !== -1 && eq < end) {
+      const key = body.toString("utf8", space + 1, eq);
+      if (key === "path") fields.path = body.toString("utf8", eq + 1, end);
+      else if (key === "size") {
+        const size = Number(body.toString("ascii", eq + 1, end));
+        if (Number.isSafeInteger(size) && size >= 0) fields.size = size;
+      }
+    }
+    pos += length;
+  }
+  return fields;
+}
 
 /**
- * Reads an unpacked tar as node-tar reads it, the way `skills` does: long names (pax `path`, GNU
- * `L`) applied, and an archive with a bad header checksum refused. Hands `onEntry` each entry
- * before its body, and throws past the entry limit. All headers count, including metadata and
- * ignored entries, but not zero padding at the end of the archive.
+ * Reads an unpacked tar in memory: USTAR `prefix`, PAX `path`/`size` (`x`/`g`/`X`) and GNU `L`
+ * long names applied, and an archive with a bad header checksum or truncated entry refused. Hands
+ * `onEntry` each non-metadata entry with a zero-copy view of its body, and throws past the entry
+ * limit. All headers count, including metadata and ignored entries, but not zero padding at the
+ * end of the archive.
  */
-function readTar(places: Places, tar: Uint8Array, onEntry: (entry: ReadEntry) => void) {
-  // node-tar unpacks a gzip it is given, which here would be a second one, past the unpack limit.
+function readTar(places: Places, tar: Uint8Array, onEntry: (entry: TarEntry) => void) {
   if (tar[0] === 0x1f && tar[1] === 0x8b) throw new Error("the archive is gzipped twice");
-  if (!CONSUME_HEADER)
-    throw new Error("cannot enforce the tar header limit with this version of node-tar");
-  let failed: Error | undefined;
-  const parser = new Parser({ strict: true, zstd: false, onReadEntry: onEntry });
-  const consume = Reflect.get(parser, CONSUME_HEADER);
-  if (typeof consume !== "function")
-    throw new Error("cannot enforce the tar header limit with this version of node-tar");
+  const buffer = Buffer.from(tar.buffer, tar.byteOffset, tar.byteLength);
+  let offset = 0;
   let headers = 0;
-  Object.defineProperty(parser, CONSUME_HEADER, {
-    value(this: Parser, chunk: Buffer, offset: number) {
-      if (!END_BLOCK.equals(chunk.subarray(offset, offset + 512)) && ++headers > ENTRY_LIMIT)
-        throw tooMany(places);
-      consume.call(this, chunk, offset);
-    },
-  });
-  parser.on("error", (error) => (failed ??= error));
-  // Given the whole archive at once, node-tar reads every entry before `end` returns.
-  parser.end(Buffer.from(tar.buffer, tar.byteOffset, tar.byteLength));
-  if (failed) throw failed;
+  let zeroBlocks = 0;
+  let nextPax: PaxFields | undefined;
+  let nextLongName: string | undefined;
+  const globalPax: PaxFields = {};
+
+  while (offset < buffer.length) {
+    if (offset + 512 > buffer.length) {
+      throw new Error(
+        headers === 0
+          ? "invalid tar archive: unrecognized archive format"
+          : "invalid tar archive: truncated input",
+      );
+    }
+    if (isZeroBlock(buffer, offset)) {
+      offset += 512;
+      if (++zeroBlocks >= 2) break;
+      continue;
+    }
+    zeroBlocks = 0;
+    if (++headers > ENTRY_LIMIT) throw tooMany(places);
+    const headerOffset = offset;
+    verifyChecksum(buffer, headerOffset);
+
+    const rawName = readTarString(buffer, headerOffset, 100);
+    const mode = parseTarNumber(buffer, headerOffset + 100, 8);
+    const headerSize = parseTarNumber(buffer, headerOffset + 124, 12);
+    const typeByte = buffer[headerOffset + 156]!;
+    const type = typeByte === 0 ? "0" : String.fromCharCode(typeByte);
+    const isMeta = type === "L" || type === "K" || type === "x" || type === "X" || type === "g";
+    const size = isMeta ? headerSize : (nextPax?.size ?? globalPax.size ?? headerSize);
+    const dataStart = headerOffset + 512;
+    const dataEnd = dataStart + size;
+    const padded = size === 0 ? 0 : Math.ceil(size / 512) * 512;
+    if (dataStart + padded > buffer.length) throw new Error("invalid tar archive: truncated input");
+    const body = buffer.subarray(dataStart, dataEnd);
+    offset = dataStart + padded;
+
+    if (type === "L") {
+      if (body.length > 0) {
+        let end = body.length;
+        while (end > 0 && body[end - 1] === 0) end--;
+        nextLongName = body.toString("utf8", 0, end);
+      }
+      continue;
+    }
+    if (type === "K") continue;
+    if (type === "x" || type === "X") {
+      nextPax = parsePax(body);
+      continue;
+    }
+    if (type === "g") {
+      const parsed = parsePax(body);
+      if (parsed.size !== undefined) globalPax.size = parsed.size;
+      continue;
+    }
+
+    // Only POSIX USTAR (`ustar\0`) stores a path prefix at offset 345; GNU tar uses those bytes for timestamps.
+    const prefix =
+      buffer.toString("ascii", headerOffset + 257, headerOffset + 263) === "ustar\0"
+        ? readTarString(buffer, headerOffset + 345, 155)
+        : "";
+    const ustarName = prefix ? (rawName ? `${prefix}/${rawName}` : prefix) : rawName;
+    const path = nextPax?.path ?? nextLongName ?? ustarName;
+    nextPax = undefined;
+    nextLongName = undefined;
+
+    onEntry({ path, type, size, mode, body });
+  }
+
+  if (headers === 0) throw new Error("invalid tar archive: unrecognized archive format");
 }
+
+/** Entry types that hold a file's bytes, as `skills` extracts them (`0`/NUL regular, `7` contiguous). */
+const isFileType = (type: string) => type === "0" || type === "7";
 
 /**
  * The names and sizes of the regular files in an unpacked tar, without reading their bodies.
@@ -85,8 +235,7 @@ function readTar(places: Places, tar: Uint8Array, onEntry: (entry: ReadEntry) =>
 export function tarFileSizes(places: Places, tar: Uint8Array): { name: string; size: number }[] {
   const files: { name: string; size: number }[] = [];
   readTar(places, tar, (entry) => {
-    if (FILE_TYPES.has(entry.type)) files.push({ name: entry.path, size: entry.size });
-    entry.resume();
+    if (isFileType(entry.type)) files.push({ name: entry.path, size: entry.size });
   });
   return files;
 }
@@ -112,23 +261,13 @@ function regularFiles(places: Places, tar: Uint8Array) {
   const files = new Map<string, TarFile>();
   readTar(places, tar, (entry) => {
     const name = entry.path;
-    if (entry.type === "Link" || entry.type === "SymbolicLink")
+    if (entry.type === "1" || entry.type === "2")
       throw new Error(`archive entry ${name} is a link`);
-    if (!FILE_TYPES.has(entry.type)) {
-      entry.resume();
-      return;
-    }
+    if (!isFileType(entry.type)) return;
     const path = safeRelativePath(name);
     if (!path) throw new Error(`archive entry ${name} would be written outside the package`);
     if (files.has(path)) throw new Error(`duplicate archive entry ${path}`);
-    const chunks: Buffer[] = [];
-    entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-    // A body that came in one chunk is a view of the unpacked archive, kept without a copy.
-    entry.on("end", () => {
-      const [only] = chunks;
-      const bytes = only && chunks.length === 1 ? only : Buffer.concat(chunks);
-      files.set(path, { bytes, execute: (entry.mode ?? 0) & 0o111 });
-    });
+    files.set(path, { bytes: entry.body, execute: entry.mode & 0o111 });
   });
   return files;
 }

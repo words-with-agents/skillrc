@@ -137,4 +137,91 @@ describe("tar archives", () => {
       { name: "p/big.bin", size: 200_000 },
     ]);
   });
+
+  it("handles USTAR prefix, PAX UTF-8 path and size, GNU base-256 size, and legacy file types", () => {
+    const resign = (header: Buffer) => {
+      header.fill(0x20, 148, 156);
+      let sum = 0;
+      for (const byte of header) sum += byte;
+      header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+      return header;
+    };
+    const paxRecord = (entry: string) => {
+      const body = `${entry}\n`;
+      let len = Buffer.byteLength(body) + 2;
+      while (Buffer.byteLength(`${len} ${body}`) !== len) len = Buffer.byteLength(`${len} ${body}`);
+      return Buffer.from(`${len} ${body}`);
+    };
+    const ustar = tarHeader("SKILL.md", 2);
+    ustar.write("pkg/deep/dir", 345, 155, "utf8");
+    resign(ustar);
+
+    const gnu = tarHeader("gnu/file.txt", 2);
+    gnu.write("ustar ", 257, 6, "ascii");
+    gnu.write("ignored-timestamp", 345, 155, "ascii");
+    resign(gnu);
+
+    const utf8Path = "pkg/café/日本語.md";
+    const paxPayload = Buffer.concat([paxRecord(`path=${utf8Path}`), paxRecord("size=4")]);
+    const paxHeader = tarHeader("PaxHeader", paxPayload.length, "x");
+    const paxFile = tarHeader("short", 0);
+
+    const b256 = tarHeader("pkg/b256.bin", 0);
+    b256.fill(0, 124, 136);
+    b256[124] = 0x80;
+    b256[135] = 3;
+    resign(b256);
+
+    const oldFile = tarHeader("pkg/old.txt", 1, "\0");
+    const contiguous = tarHeader("pkg/contig.txt", 1, "7");
+
+    const pad = (data: Buffer) => Buffer.alloc((512 - (data.length % 512)) % 512);
+    const tar = Buffer.concat([
+      ustar,
+      Buffer.from("ok"),
+      pad(Buffer.from("ok")),
+      gnu,
+      Buffer.from("hi"),
+      pad(Buffer.from("hi")),
+      paxHeader,
+      paxPayload,
+      pad(paxPayload),
+      paxFile,
+      Buffer.from("four"),
+      pad(Buffer.from("four")),
+      b256,
+      Buffer.from("abc"),
+      pad(Buffer.from("abc")),
+      oldFile,
+      Buffer.from("1"),
+      pad(Buffer.from("1")),
+      contiguous,
+      Buffer.from("2"),
+      pad(Buffer.from("2")),
+      end,
+    ]);
+
+    const files = io.readTarFiles(places(), tar);
+    expect([...files.keys()]).toEqual([
+      "pkg/deep/dir/SKILL.md",
+      "gnu/file.txt",
+      utf8Path,
+      "pkg/b256.bin",
+      "pkg/old.txt",
+      "pkg/contig.txt",
+    ]);
+    expect(Buffer.from(files.get(utf8Path)!.bytes).toString()).toBe("four");
+    expect(Buffer.from(files.get("pkg/b256.bin")!.bytes).toString()).toBe("abc");
+  });
+
+  it("refuses empty, truncated, and invalid-header archives", () => {
+    expect(() => io.readTarFiles(places(), Buffer.alloc(0))).toThrow(/unrecognized/);
+    expect(() => io.readTarFiles(places(), Buffer.alloc(1024))).toThrow(/unrecognized/);
+    expect(() =>
+      io.readTarFiles(places(), Buffer.concat([tarHeader("a.txt", 100), Buffer.alloc(50)])),
+    ).toThrow(/truncated/);
+    const badChecksum = Buffer.concat([...file("p/a.md", "a"), end]);
+    badChecksum.write("zzzzzz\0 ", 148, 8, "ascii");
+    expect(() => io.readTarFiles(places(), badChecksum)).toThrow(/checksum/);
+  });
 });

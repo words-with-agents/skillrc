@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
 import { hostname, uptime } from "node:os";
 
@@ -112,12 +111,15 @@ export function sameBoot(a: string, b: string): boolean {
  * `[[dd-]hh:]mm:ss`. It is whole seconds, so the start it gives is up to a second late.
  */
 function psStartedAt(pid: number): number | undefined {
-  const etime = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: 5000,
-  }).trim();
+  const etime = process
+    .getBuiltinModule("node:child_process")
+    .execFileSync("ps", ["-o", "etime=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    })
+    .trim();
   const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime);
   if (!match) return undefined;
   const [days = 0, hours = 0, minutes = 0, seconds = 0] = match
@@ -135,16 +137,19 @@ function psStartedAt(pid: number): number | undefined {
  * spends seconds indexing every module.
  */
 function windowsStartedAt(pid: number): number | undefined {
-  const created = execFileSync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { $_.CreationDate }`,
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000, windowsHide: true },
-  ).trim();
+  const created = process
+    .getBuiltinModule("node:child_process")
+    .execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get() | ForEach-Object { $_.CreationDate }`,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000, windowsHide: true },
+    )
+    .trim();
   return cimDate(created);
 }
 
