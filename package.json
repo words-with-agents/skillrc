@@ -53,7 +53,8 @@
     "jsonc-parser": "catalog:",
     "skills": "catalog:",
     "smol-toml": "catalog:",
-    "tar": "catalog:"
+    "tar": "catalog:",
+    "whohosts": "https://pkg.pr.new/words-with-agents/whohosts@9266107"
   },
   "devDependencies": {
     "@types/node": "catalog:",

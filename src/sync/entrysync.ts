@@ -15,7 +15,8 @@
 // run writes nothing, not even a lock folder.
 import { type Places } from "fleethosts/places";
 import { dict, errorMessage, tildify } from "../io/index.ts";
-import { MCP_AGENTS, type HookDefAgent } from "../definitions/index.ts";
+import type { HookFormatId } from "whohosts/hooks";
+import { MCP_AGENTS } from "../definitions/index.ts";
 import { type AgentKinds } from "./plan.ts";
 import { type State } from "./state.ts";
 import { codexHooks } from "./entrysync/codexhooks.ts";
@@ -70,7 +71,7 @@ export function syncEntries(
   }
   const otherHooks = dict(Object.entries(state.otherHookEntries ?? {}));
   const ctx: HookCtx = { places, kinds, defs, chosen, dryRun };
-  const steps: [HookDefAgent, (active: Ledger) => void][] = [
+  const steps: [HookFormatId, (active: Ledger) => void][] = [
     ["claude-code", (active) => claudePlugin(ctx, active)],
     ["codex", (active) => codexHooks(ctx, active)],
     ["grok", (active) => grokHooks(ctx, active)],

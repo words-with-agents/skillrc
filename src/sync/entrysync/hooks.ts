@@ -2,6 +2,7 @@
 import { rmdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type Places } from "fleethosts/places";
+import type { HookFormatId } from "whohosts/hooks";
 import {
   decideEntry,
   dict,
@@ -17,7 +18,6 @@ import {
   claudePluginFiles,
   claudePluginName,
   grokHookFiles,
-  type HookDefAgent,
   type HookEvents,
   HookFileError,
 } from "../../definitions/index.ts";
@@ -50,7 +50,7 @@ function pluginDir(places: Places, kinds: Readonly<Record<string, AgentKinds>>) 
  */
 export function syncHookProfile(
   ctx: HookCtx,
-  agent: HookDefAgent,
+  agent: HookFormatId,
   ledger: Ledger,
   inactive: NonNullable<State["otherHookEntries"]>,
   sync: (active: Ledger) => void,

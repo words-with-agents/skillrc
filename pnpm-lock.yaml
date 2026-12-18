@@ -223,6 +223,9 @@ importers:
       tar:
         specifier: 'catalog:'
         version: 7.5.24
+      whohosts:
+        specifier: https://pkg.pr.new/words-with-agents/whohosts@9266107
+        version: https://pkg.pr.new/words-with-agents/whohosts@9266107
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -6213,6 +6216,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -9352,6 +9356,11 @@ packages:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
     hasBin: true
+
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@9266107:
+    resolution: {integrity: sha512-uIajKF9X9SegJW64+YQcTTB/GFxJjvhtyYk2uXgqYc13cX8kkNiLnGbbc+qkeBCxlxWvQ0qb4lA6hVYSxi1Cgw==, tarball: https://pkg.pr.new/words-with-agents/whohosts@9266107}
+    version: 0.1.0
+    engines: {node: '>=22.12.0'}
 
   why-is-node-running@3.2.1:
     resolution: {integrity: sha512-Tb2FUhB4vUsGQlfSquQLYkApkuPAFQXGFzxWKHHumVz2dK+X1RUm/HnID4+TfIGYJ1kTcwOaCk/buYCEJr6YjQ==}
@@ -19849,6 +19858,8 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
+
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@9266107: {}
 
   why-is-node-running@3.2.1: {}
 
