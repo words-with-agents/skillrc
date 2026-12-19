@@ -53,7 +53,8 @@
     "jsonc-parser": "catalog:",
     "skills": "catalog:",
     "smol-toml": "catalog:",
-    "tar": "catalog:"
+    "tar": "catalog:",
+    "whohosts": "^0.1.2"
   },
   "devDependencies": {
     "@types/node": "catalog:",

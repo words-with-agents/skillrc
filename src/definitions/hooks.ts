@@ -10,6 +10,7 @@
 //     `hooks` in ~/.cursor/hooks.json, each marked as the program's.
 // No hook is trusted on the user's behalf: Codex asks for each new or changed one in /hooks.
 import type { Places } from "fleethosts/places";
+import { hookFormats, type HookFormat, type HookFormatId } from "whohosts/hooks";
 import {
   dict,
   errorMessage,
@@ -20,10 +21,6 @@ import {
   segmentProblem,
   withoutBom,
 } from "../io/index.ts";
-
-/** Agents whose hooks are synced. */
-export const HOOK_DEF_AGENTS = ["claude-code", "codex", "grok", "gemini-cli", "cursor"] as const;
-export type HookDefAgent = (typeof HOOK_DEF_AGENTS)[number];
 
 /** A handler as the definition file wrote it, checked against the agent's fields. */
 export type HookHandlerDef = Record<string, unknown> & { type: string };
@@ -46,296 +43,74 @@ export type HookEvents = Record<string, HookItem[]>;
 /** A hook definition file that its agent would refuse or misread. */
 export class HookFileError extends Error {}
 
-interface Format {
-  /** Keys allowed beside `"hooks"` at the top of the file. */
-  top: string[];
-  events: string[];
-  /** Keys a matcher group takes besides `"matcher"` and `"hooks"`. */
-  groupKeys: string[];
-  /** Cursor lists handlers under each event, with no matcher groups. */
-  flat: boolean;
-  /** The type of a handler that names none; without it, `type` is required. */
-  defaultType?: string;
-  /** Checks a handler's fields beyond the ones every format shares. */
-  check?: (handler: Record<string, unknown>, at: string) => void;
-  /** Fields of each handler type, `type` and the fields every type takes included. */
-  handlers: Record<string, string[]>;
-  /** Grok also takes a list of names as a matcher. */
-  matcherList: boolean;
-  /** Grok accepts a timeout of 0 (its default); the others want a positive number. */
-  zeroTimeout: boolean;
-  /** What `timeout` counts, seconds unless named. */
-  timeoutUnit?: string;
-}
+type Check = (handler: Record<string, unknown>, at: string) => void;
 
-const CLAUDE_COMMON = ["type", "if", "timeout", "statusMessage", "once"];
-const CODEX_COMMON = ["type", "timeout", "statusMessage", "onFailure"];
-const CURSOR_COMMON = ["type", "timeout", "matcher", "failClosed", "loop_limit"];
-
-/**
- * - Claude Code: events, handler types and fields from https://code.claude.com/docs/en/hooks; a
- *   plugin's hooks/hooks.json takes an optional top-level `description`
- *   (https://code.claude.com/docs/en/plugins/manifest-reference.md#hooks).
- * - Codex: https://developers.openai.com/codex/hooks and openai/codex
- *   codex-rs/config/src/hook_config.rs, whose file allows only `description` and `hooks`. Prompt
- *   and agent handlers parse but don't run ("prompt hooks are not supported yet"), so they are
- *   refused here.
- * - Grok: ~/.grok/docs/user-guide/10-hooks.md, shipped with grok 1.0.92 ("Grok reads only `type`,
- *   `command`, `args`, `url`, `timeout`, `failClosed`, `onFailure`, and `env` from a handler").
- * - Gemini CLI: https://geminicli.com/docs/hooks/reference/ (events, `matcher`, `sequential`, and a
- *   "command" handler's `command`, `name`, `description` and `timeout` in milliseconds), and
- *   google-gemini/gemini-cli packages/core/src/hooks/types.ts, whose `CommandHookConfig` also takes
- *   `env`. A group needs `type`: hookRegistry.ts drops a handler without one.
- * - Cursor: https://cursor.com/docs/agent/hooks, and the validator cursor-agent 2026.11.19 ships
- *   (validators/hooksConfig.js): `version` beside `hooks`; under each event a list of scripts, each
- *   `command`, or `"type": "prompt"` with `prompt` and an optional `model`, plus `timeout` in
- *   seconds, a regex `matcher`, `failClosed` and `loop_limit`. `type` defaults to "command". An
- *   unknown event makes Cursor drop the whole file.
- */
-const FORMATS: Record<HookDefAgent, Format> = {
-  "claude-code": {
-    top: ["description"],
-    events: [
-      "SessionStart",
-      "Setup",
-      "UserPromptSubmit",
-      "UserPromptExpansion",
-      "PreToolUse",
-      "PermissionRequest",
-      "PermissionDenied",
-      "PostToolUse",
-      "PostToolUseFailure",
-      "PostToolBatch",
-      "Notification",
-      "MessageDisplay",
-      "SubagentStart",
-      "SubagentStop",
-      "TaskCreated",
-      "TaskCompleted",
-      "Stop",
-      "StopFailure",
-      "TeammateIdle",
-      "InstructionsLoaded",
-      "ConfigChange",
-      "CwdChanged",
-      "DirectoryAdded",
-      "FileChanged",
-      "WorktreeCreate",
-      "WorktreeRemove",
-      "PreCompact",
-      "PostCompact",
-      "PreModelSwitch",
-      "PostModelSwitch",
-      "Elicitation",
-      "ElicitationResult",
-      "SessionEnd",
-    ],
-    handlers: {
-      command: [...CLAUDE_COMMON, "command", "args", "async", "asyncRewake", "shell", "onFailure"],
-      http: [...CLAUDE_COMMON, "url", "headers", "allowedEnvVars", "onFailure"],
-      mcp_tool: [...CLAUDE_COMMON, "server", "tool", "input", "onFailure"],
-      prompt: [...CLAUDE_COMMON, "prompt", "model"],
-      agent: [...CLAUDE_COMMON, "prompt", "model"],
-    },
-    groupKeys: [],
-    flat: false,
-    matcherList: false,
-    zeroTimeout: false,
+/** Checks a handler's fields beyond the ones every format shares, by agent. */
+const CHECKS: Partial<Record<HookFormatId, Check>> = {
+  // hook_config.rs reads `timeout` as a u64, `async` as a bool, the Windows command (under one
+  // of its two names) as a string, `additionalContextLimit` as a usize, `onFailure` as
+  // "continue" or "block", and `input` as an object that TOML can hold; one field of the wrong
+  // type makes Codex drop the whole file.
+  codex: (handler, at) => {
+    const { timeout, async: background, additionalContextLimit: limit, input } = handler;
+    const { onFailure } = handler;
+    if (
+      onFailure !== undefined &&
+      onFailure !== null &&
+      onFailure !== "continue" &&
+      onFailure !== "block"
+    )
+      throw new Error(`${at} has "onFailure" that isn't "continue" or "block"`);
+    if (timeout !== undefined && !Number.isSafeInteger(timeout))
+      throw new Error(`${at} has "timeout" that isn't whole seconds`);
+    if (background !== undefined && typeof background !== "boolean")
+      throw new Error(`${at} has "async" that isn't true or false`);
+    for (const field of ["commandWindows", "command_windows", "statusMessage"]) {
+      const value = handler[field];
+      if (value !== undefined && value !== null && typeof value !== "string")
+        throw new Error(`${at} has "${field}" that isn't a string`);
+    }
+    if (handler.commandWindows !== undefined && handler.command_windows !== undefined)
+      throw new Error(`${at} has both "commandWindows" and "command_windows"; keep one`);
+    if (
+      limit !== undefined &&
+      limit !== null &&
+      !(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0)
+    )
+      throw new Error(`${at} has "additionalContextLimit" that isn't a whole number from 0`);
+    if (input !== undefined && !(isRecord(input) && tomlValue(input)))
+      throw new Error(`${at} has "input" that isn't an object TOML can hold`);
   },
-  codex: {
-    top: ["description"],
-    events: [
-      "PreModelRequest",
-      "PostModelRequest",
-      "PreToolUse",
-      "PermissionRequest",
-      "PostToolUse",
-      "PreCompact",
-      "PostCompact",
-      "SessionStart",
-      "SessionEnd",
-      "UserPromptSubmit",
-      "SubagentStart",
-      "SubagentStop",
-      "Stop",
-      "Interrupt",
-    ],
-    handlers: {
-      command: [
-        ...CODEX_COMMON,
-        "command",
-        "commandWindows",
-        "command_windows",
-        "async",
-        "additionalContextLimit",
-      ],
-      mcp_tool: [...CODEX_COMMON, "server", "tool", "input"],
-    },
-    groupKeys: [],
-    flat: false,
-    matcherList: false,
-    zeroTimeout: false,
-    // hook_config.rs reads `timeout` as a u64, `async` as a bool, the Windows command (under one
-    // of its two names) as a string, `additionalContextLimit` as a usize, `onFailure` as
-    // "continue" or "block", and `input` as an object that TOML can hold; one field of the wrong
-    // type makes Codex drop the whole file.
-    check: (handler, at) => {
-      const { timeout, async: background, additionalContextLimit: limit, input } = handler;
-      const { onFailure } = handler;
-      if (
-        onFailure !== undefined &&
-        onFailure !== null &&
-        onFailure !== "continue" &&
-        onFailure !== "block"
-      )
-        throw new Error(`${at} has "onFailure" that isn't "continue" or "block"`);
-      if (timeout !== undefined && !Number.isSafeInteger(timeout))
-        throw new Error(`${at} has "timeout" that isn't whole seconds`);
-      if (background !== undefined && typeof background !== "boolean")
-        throw new Error(`${at} has "async" that isn't true or false`);
-      for (const field of ["commandWindows", "command_windows", "statusMessage"]) {
-        const value = handler[field];
-        if (value !== undefined && value !== null && typeof value !== "string")
-          throw new Error(`${at} has "${field}" that isn't a string`);
-      }
-      if (handler.commandWindows !== undefined && handler.command_windows !== undefined)
-        throw new Error(`${at} has both "commandWindows" and "command_windows"; keep one`);
-      if (
-        limit !== undefined &&
-        limit !== null &&
-        !(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0)
-      )
-        throw new Error(`${at} has "additionalContextLimit" that isn't a whole number from 0`);
-      if (input !== undefined && !(isRecord(input) && tomlValue(input)))
-        throw new Error(`${at} has "input" that isn't an object TOML can hold`);
-    },
+  "gemini-cli": (handler, at) => {
+    for (const field of ["name", "description"])
+      if (handler[field] !== undefined && typeof handler[field] !== "string")
+        throw new Error(`${at} has "${field}" that isn't a string`);
   },
-  grok: {
-    top: [],
-    events: [
-      "SessionStart",
-      "UserPromptSubmit",
-      "PreToolUse",
-      "PostToolUse",
-      "PostToolUseFailure",
-      "PermissionDenied",
-      "Stop",
-      "StopFailure",
-      "StopCancelled",
-      "Notification",
-      "SubagentStart",
-      "SubagentStop",
-      "SubagentEnd",
-      "PreCompact",
-      "PostCompact",
-      "SessionEnd",
-    ],
-    handlers: {
-      command: [
-        "type",
-        "command",
-        "args",
-        "timeout",
-        "failClosed",
-        "fail_closed",
-        "onFailure",
-        "env",
-      ],
-      http: ["type", "url", "timeout", "failClosed", "fail_closed", "onFailure", "env"],
-    },
-    groupKeys: [],
-    flat: false,
-    matcherList: true,
-    zeroTimeout: true,
-  },
-  "gemini-cli": {
-    top: [],
-    events: [
-      "BeforeTool",
-      "AfterTool",
-      "BeforeAgent",
-      "AfterAgent",
-      "Notification",
-      "SessionStart",
-      "SessionEnd",
-      "PreCompress",
-      "BeforeModel",
-      "AfterModel",
-      "BeforeToolSelection",
-    ],
-    handlers: { command: ["type", "command", "name", "description", "timeout", "env"] },
-    groupKeys: ["sequential"],
-    flat: false,
-    matcherList: false,
-    zeroTimeout: false,
-    timeoutUnit: "milliseconds",
-    check: (handler, at) => {
-      for (const field of ["name", "description"])
-        if (handler[field] !== undefined && typeof handler[field] !== "string")
-          throw new Error(`${at} has "${field}" that isn't a string`);
-    },
-  },
-  cursor: {
-    top: ["version"],
-    events: [
-      "sessionStart",
-      "sessionEnd",
-      "preToolUse",
-      "postToolUse",
-      "postToolUseFailure",
-      "subagentStart",
-      "subagentStop",
-      "beforeShellExecution",
-      "afterShellExecution",
-      "beforeMCPExecution",
-      "afterMCPExecution",
-      "beforeReadFile",
-      "afterFileEdit",
-      "beforeSubmitPrompt",
-      "preCompact",
-      "stop",
-      "afterAgentResponse",
-      "afterAgentThought",
-      "beforeTabFileRead",
-      "afterTabFileEdit",
-      "workspaceOpen",
-    ],
-    handlers: {
-      command: [...CURSOR_COMMON, "command"],
-      prompt: [...CURSOR_COMMON, "prompt", "model"],
-    },
-    groupKeys: [],
-    flat: true,
-    defaultType: "command",
-    matcherList: false,
-    zeroTimeout: false,
-    check: (handler, at) => {
-      const { matcher, model, failClosed, loop_limit: limit } = handler;
-      if (matcher !== undefined) {
-        if (typeof matcher !== "string")
-          throw new Error(`${at} has a "matcher" that isn't a string`);
-        if (matcher !== "" && matcher !== "*")
-          try {
-            new RegExp(matcher);
-          } catch {
-            throw new Error(`${at} has "matcher" that isn't a regex`);
-          }
-      }
-      if (model !== undefined && (typeof model !== "string" || model.trim() === ""))
-        throw new Error(`${at} has "model" that isn't a non-empty string`);
-      if (failClosed !== undefined && typeof failClosed !== "boolean")
-        throw new Error(`${at} has "failClosed" that isn't true or false`);
-      if (
-        limit !== undefined &&
-        limit !== null &&
-        !(typeof limit === "number" && Number.isInteger(limit) && limit > 0)
-      )
-        throw new Error(`${at} has "loop_limit" that isn't a positive integer or null`);
-    },
+  cursor: (handler, at) => {
+    const { matcher, model, failClosed, loop_limit: limit } = handler;
+    if (matcher !== undefined) {
+      if (typeof matcher !== "string") throw new Error(`${at} has a "matcher" that isn't a string`);
+      if (matcher !== "" && matcher !== "*")
+        try {
+          new RegExp(matcher);
+        } catch {
+          throw new Error(`${at} has "matcher" that isn't a regex`);
+        }
+    }
+    if (model !== undefined && (typeof model !== "string" || model.trim() === ""))
+      throw new Error(`${at} has "model" that isn't a non-empty string`);
+    if (failClosed !== undefined && typeof failClosed !== "boolean")
+      throw new Error(`${at} has "failClosed" that isn't true or false`);
+    if (
+      limit !== undefined &&
+      limit !== null &&
+      !(typeof limit === "number" && Number.isInteger(limit) && limit > 0)
+    )
+      throw new Error(`${at} has "loop_limit" that isn't a positive integer or null`);
   },
 };
 
-const quoted = (names: string[]) => names.map((name) => `"${name}"`).join(", ");
+const quoted = (names: readonly string[]) => names.map((name) => `"${name}"`).join(", ");
 
 /** The fields a handler type must have, beyond `type`. */
 const REQUIRED: Record<string, string[]> = {
@@ -354,7 +129,12 @@ function tomlValue(value: unknown): boolean {
   return typeof value === "string" || typeof value === "boolean";
 }
 
-function checkHandler(format: Format, handler: unknown, at: string): HookHandlerDef {
+function checkHandler(
+  agent: HookFormatId,
+  format: HookFormat,
+  handler: unknown,
+  at: string,
+): HookHandlerDef {
   if (!isRecord(handler)) throw new Error(`${at} must be an object`);
   const type =
     typeof handler.type === "string"
@@ -393,12 +173,17 @@ function checkHandler(format: Format, handler: unknown, at: string): HookHandler
         Object.values(handler[map]).some((value) => typeof value !== "string"))
     )
       throw new Error(`${at} has "${map}" that isn't an object of strings`);
-  format.check?.(handler, at);
+  CHECKS[agent]?.(handler, at);
   // SAFETY: Cursor's handlers may omit `type`, which `defaultType` fills.
   return handler as HookHandlerDef;
 }
 
-function checkGroup(format: Format, group: unknown, at: string): HookGroup {
+function checkGroup(
+  agent: HookFormatId,
+  format: HookFormat,
+  group: unknown,
+  at: string,
+): HookGroup {
   if (!isRecord(group)) throw new Error(`${at} must be an object with "hooks"`);
   const keys = ["matcher", ...format.groupKeys, "hooks"];
   const unknown = Object.keys(group).filter((key) => !keys.includes(key));
@@ -421,7 +206,7 @@ function checkGroup(format: Format, group: unknown, at: string): HookGroup {
     ...(matcher === undefined ? {} : { matcher }),
     ...(group.sequential === undefined ? {} : { sequential: group.sequential }),
     hooks: group.hooks.map((handler, index) =>
-      checkHandler(format, handler, `${at}.hooks[${index}]`),
+      checkHandler(agent, format, handler, `${at}.hooks[${index}]`),
     ),
   };
 }
@@ -432,11 +217,11 @@ function checkGroup(format: Format, group: unknown, at: string): HookGroup {
  * throws `HookFileError` naming the first mistake.
  */
 export function parseHookFile(
-  agent: HookDefAgent,
+  agent: HookFormatId,
   text: string,
   file = "the hooks file",
 ): HookEvents {
-  const format = FORMATS[agent];
+  const format = hookFormats[agent];
   let json: unknown;
   try {
     json = JSON.parse(withoutBom(text));
@@ -467,8 +252,8 @@ export function parseHookFile(
         );
       events[event] = groups.map((group, index) =>
         format.flat
-          ? checkHandler(format, group, `hooks.${event}[${index}]`)
-          : checkGroup(format, group, `hooks.${event}[${index}]`),
+          ? checkHandler(agent, format, group, `hooks.${event}[${index}]`)
+          : checkGroup(agent, format, group, `hooks.${event}[${index}]`),
       );
     }
     return events;

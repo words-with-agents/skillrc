@@ -58,11 +58,10 @@ function wholeReference(template: Template): string | undefined;
 `definitions` maps definition names to `HookEvents`.
 
 ```ts
-const HOOK_DEF_AGENTS = ["claude-code", "codex", "grok", "gemini-cli", "cursor"] as const;
-type HookDefAgent = (typeof HOOK_DEF_AGENTS)[number];
+// HookFormatId is the agent id from whohosts/hooks: "claude-code", "codex", "grok", "gemini-cli" or "cursor"
 interface CodexSlot { name: string; event: string; index: number }
 
-function parseHookFile(agent: HookDefAgent, text: string, file?: string): HookEvents;
+function parseHookFile(agent: HookFormatId, text: string, file?: string): HookEvents;
 function claudePluginFiles(places: Places, definitions: Record<string, HookEvents>): Record<string, string>;
 function codexHooksWith(
   places: Places,

@@ -5,7 +5,8 @@
 // other byte of the file, stays as it was.
 import { type Places } from "fleethosts/places";
 import { decideEntry, dict, isRecord, type KeyEdit, sameValue, tildify } from "../../io/index.ts";
-import { type HookDefAgent, type HookEvents } from "../../definitions/index.ts";
+import type { HookFormatId } from "whohosts/hooks";
+import { type HookEvents } from "../../definitions/index.ts";
 import {
   editHookFile,
   type HookCtx,
@@ -63,7 +64,7 @@ interface MarkedFile {
   places: Places;
   ledger: Ledger;
   file: string;
-  agent: HookDefAgent;
+  agent: HookFormatId;
   prefix: string;
 }
 

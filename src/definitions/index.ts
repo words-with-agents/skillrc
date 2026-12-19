@@ -7,8 +7,6 @@ export {
   grokHookFileName,
   grokHookFiles,
   grokHookName,
-  HOOK_DEF_AGENTS,
-  type HookDefAgent,
   type HookEvents,
   HookFileError,
   type HookGroup,

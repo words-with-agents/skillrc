@@ -1,6 +1,7 @@
 // What every part of the entry sync shares: the report, the definitions the manifest's sources
 // give, the ledger of records a sync reads and saves, and what the JSON hook files have in common.
 import { type Places } from "fleethosts/places";
+import { HOOK_AGENTS, type HookFormatId } from "whohosts/hooks";
 import {
   dict,
   editConfigFile,
@@ -11,8 +12,6 @@ import {
   tildify,
 } from "../../io/index.ts";
 import {
-  HOOK_DEF_AGENTS,
-  type HookDefAgent,
   type HookEvents,
   HookFileError,
   hookMark,
@@ -79,17 +78,17 @@ export interface Definitions {
   owner: Map<string, string>;
   /** Server names whose definition has a mistake: their entries stay as they are. */
   broken: Set<string>;
-  hooks: Record<HookDefAgent, Record<string, HookEvents>>;
+  hooks: Record<HookFormatId, Record<string, HookEvents>>;
   /** Sources whose MCP entries stay as last synced: they failed, or their file does not read. */
   frozenMcp: Set<string>;
   /** Likewise for each agent's hooks. */
-  frozenHooks: Record<HookDefAgent, Set<string>>;
+  frozenHooks: Record<HookFormatId, Set<string>>;
   shadowed: EntriesReport["shadowed"];
   warnings: string[];
 }
 
-/** One value per hook agent; adding an agent to `HOOK_DEF_AGENTS` fails to compile until it is here. */
-function perAgent<T>(make: () => T): Record<HookDefAgent, T> {
+/** One value per hook agent; adding an agent to `HOOK_AGENTS` fails to compile until it is here. */
+function perAgent<T>(make: () => T): Record<HookFormatId, T> {
   return {
     "claude-code": make(),
     codex: make(),
@@ -99,8 +98,8 @@ function perAgent<T>(make: () => T): Record<HookDefAgent, T> {
   };
 }
 
-const isHookDefAgent = (agent: string): agent is HookDefAgent =>
-  HOOK_DEF_AGENTS.some((known) => known === agent);
+const isHookFormatId = (agent: string): agent is HookFormatId =>
+  HOOK_AGENTS.some((known) => known === agent);
 
 /** The first source to name a server keeps it; a later one is shadowed. */
 function claim(defs: Definitions, name: string, source: string, server?: McpServer) {
@@ -157,7 +156,7 @@ function collectMcp(
 
 function collectHooks(defs: Definitions, source: string, entry: FileEntry, at: string) {
   for (const { agent } of entry.agents) {
-    if (!isHookDefAgent(agent)) continue;
+    if (!isHookFormatId(agent)) continue;
     try {
       if (entry.text === undefined) throw new HookFileError(`${at} could not be read`);
       defs.hooks[agent][source] = parseHookFile(agent, entry.text, at);
@@ -188,7 +187,7 @@ export function collect(
   for (const source of sources) {
     if (source.error) {
       freezeMcp(defs, records, source.id);
-      for (const agent of HOOK_DEF_AGENTS) defs.frozenHooks[agent].add(source.id);
+      for (const agent of HOOK_AGENTS) defs.frozenHooks[agent].add(source.id);
       continue;
     }
     for (const entry of source.files) {
@@ -295,7 +294,7 @@ export interface HookCtx {
 }
 
 /** The definitions an agent gets: none when it is not chosen. */
-export const hookDefinitions = (ctx: HookCtx, agent: HookDefAgent) =>
+export const hookDefinitions = (ctx: HookCtx, agent: HookFormatId) =>
   ctx.chosen.has(agent) ? ctx.defs.hooks[agent] : dict<HookEvents>();
 
 export const changedWhileWriting = (places: Places, path: string) =>
