@@ -54,7 +54,7 @@
     "skills": "catalog:",
     "smol-toml": "catalog:",
     "tar": "catalog:",
-    "whohosts": "https://pkg.pr.new/words-with-agents/whohosts@5898087"
+    "whohosts": "^0.1.1"
   },
   "devDependencies": {
     "@types/node": "catalog:",

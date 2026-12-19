@@ -34,3 +34,5 @@ minimumReleaseAgeExclude:
   - vite-doctor
   # glosslint checks the words of README.md and docs/content (lint:words).
   - glosslint@0.2.3
+  # words-with-agents publishes whohosts.
+  - whohosts@0.1.1
