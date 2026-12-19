@@ -54,7 +54,7 @@
     "skills": "catalog:",
     "smol-toml": "catalog:",
     "tar": "catalog:",
-    "whohosts": "^0.1.1"
+    "whohosts": "^0.1.2"
   },
   "devDependencies": {
     "@types/node": "catalog:",
