@@ -284,6 +284,25 @@ describe("the sync engine under another program's name", () => {
     });
   });
 
+  it("reports command changes only from the source linked to the agent", async () => {
+    const sources = ["mine", "other"].map((id) => {
+      const folder = join(root, id);
+      write(join(folder, "commands", "hello.md"), id);
+      return { ...local(id, folder), files: { commands: { fake: "commands/*" } } };
+    });
+    const engine: SyncHost = {
+      ...host(() => plan(sources)),
+      kinds: { fake: { home: () => home, commands: () => join(home, "commands") } },
+    };
+    const first = await sync(places, engine);
+    expect(first.files.links).toMatchObject([{ source: "mine" }]);
+
+    write(join(root, "other", "commands", "hello.md"), "shadowed");
+    expect((await sync(places, engine)).files.updated).toEqual([]);
+    write(join(root, "mine", "commands", "hello.md"), "linked");
+    expect((await sync(places, engine)).files.updated).toEqual(["commands/commands/hello.md"]);
+  });
+
   it.each([{ copy: false }, { copy: true }])(
     "reports a stale file link whose folder became a file, and keeps its record (copy: $copy)",
     async ({ copy }) => {
