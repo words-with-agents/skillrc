@@ -1,4 +1,4 @@
-import { symlinkSync, unlinkSync } from "node:fs";
+import { linkSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { linkTarget, linkTargetDir, readTargetManifest } from "../src/io/linker.ts";
@@ -22,6 +22,25 @@ it("leaves a hand-made link at the new spelling when the recorded link is gone",
   }
   expect(Object.keys(readTargetManifest(places(), dir).links)).toEqual([]);
 });
+
+it.runIf(process.platform === "linux")(
+  "previews a second name for the same symlink as foreign",
+  () => {
+    const dir = join(scratch(), "agent");
+    const link = { name: "alpha", target: scratch(), source: "test" };
+    linkTargetDir(places(), dir, [link]);
+    const path = join(dir, "Alpha");
+    linkSync(join(dir, "alpha"), path);
+
+    const desired = [{ ...link, name: "Alpha", target: scratch() }];
+    const preview = linkTargetDir(places(), dir, desired, { dryRun: true });
+    const report = linkTargetDir(places(), dir, desired);
+    expect(preview).toEqual(report);
+    expect(report.foreign).toEqual(["Alpha"]);
+    expect(report.removed).toEqual(["alpha"]);
+    expect(linkTarget(path)).toBe(link.target);
+  },
+);
 
 it("carries case and Unicode renames past unrelated additions and exact matches", () => {
   const dir = join(scratch(), "agent");

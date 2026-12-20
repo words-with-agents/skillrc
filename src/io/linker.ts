@@ -290,6 +290,11 @@ function renameRecorded(linking: Linking) {
         const destination = lstat(to);
         if (destination && (destination.dev !== current.dev || destination.ino !== current.ino))
           continue;
+        // A hard link shares the inode but stays in the folder when renameFolder moves the old name.
+        if (destination && current.isSymbolicLink() && current.nlink > 1) {
+          const entries = readdirSync(dir);
+          if (entries.includes(oldName) && entries.includes(link.name)) continue;
+        }
         previewPaths.set(link.name, from);
       } else if (!renameFolder(from, to)) continue;
       manifest.links[link.name] = record;
