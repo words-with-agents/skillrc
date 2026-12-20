@@ -261,8 +261,10 @@ export interface McpTranslation {
   skipped: McpProblem[];
 }
 
+type Ref = (name: string, next: string) => string;
+
 /** Writes a template in one agent's reference syntax. */
-const render = (template: Template, reference: (name: string, next: string) => string) =>
+const render = (template: Template, reference: Ref) =>
   template
     .map((part, index) => {
       if (typeof part === "string") return part;
@@ -271,10 +273,22 @@ const render = (template: Template, reference: (name: string, next: string) => s
     })
     .join("");
 
-const renderMap = (map: Record<string, Template>, reference: Parameters<typeof render>[1]) =>
+const renderMap = (map: Record<string, Template>, reference: Ref) =>
   dict(Object.entries(map).map(([key, value]) => [key, render(value, reference)] as const));
 
 const dollarBraces = (name: string) => `\${${name}}`;
+
+const optionalHeaders = (server: RemoteServer, reference: Ref) =>
+  Object.keys(server.headers).length > 0 ? { headers: renderMap(server.headers, reference) } : {};
+
+const optionalCwd = (server: StdioServer, reference: Ref) =>
+  server.cwd === undefined ? {} : { cwd: render(server.cwd, reference) };
+
+const stdioFields = (server: StdioServer, reference: Ref) => ({
+  command: render(server.command, reference),
+  args: server.args.map((arg) => render(arg, reference)),
+  env: renderMap(server.env, reference),
+});
 
 /** Thrown inside a translation to skip the server for that agent, with the reason. */
 class Skip extends Error {}
@@ -296,17 +310,10 @@ function claudeCode(server: McpServer): McpEntry {
     return {
       type: server.transport,
       url: render(server.url, dollarBraces),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, dollarBraces) }
-        : {}),
+      ...optionalHeaders(server, dollarBraces),
     };
   noCwd(server, "Claude Code");
-  return {
-    type: "stdio",
-    command: render(server.command, dollarBraces),
-    args: server.args.map((arg) => render(arg, dollarBraces)),
-    env: renderMap(server.env, dollarBraces),
-  };
+  return { type: "stdio", ...stdioFields(server, dollarBraces) };
 }
 
 /**
@@ -318,19 +325,9 @@ function claudeCode(server: McpServer): McpEntry {
 function cursor(server: McpServer): McpEntry {
   const ref = (name: string) => `\${env:${name}}`;
   if (server.transport !== "stdio")
-    return {
-      url: render(server.url, ref),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, ref) }
-        : {}),
-    };
+    return { url: render(server.url, ref), ...optionalHeaders(server, ref) };
   noCwd(server, "Cursor");
-  return {
-    type: "stdio",
-    command: render(server.command, ref),
-    args: server.args.map((arg) => render(arg, ref)),
-    env: renderMap(server.env, ref),
-  };
+  return { type: "stdio", ...stdioFields(server, ref) };
 }
 
 /**
@@ -345,16 +342,9 @@ function geminiCli(server: McpServer): McpEntry {
   if (server.transport !== "stdio")
     return {
       [server.transport === "http" ? "httpUrl" : "url"]: render(server.url, ref),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, ref) }
-        : {}),
+      ...optionalHeaders(server, ref),
     };
-  return {
-    command: render(server.command, ref),
-    args: server.args.map((arg) => render(arg, ref)),
-    env: renderMap(server.env, ref),
-    ...(server.cwd === undefined ? {} : { cwd: render(server.cwd, ref) }),
-  };
+  return { ...stdioFields(server, ref), ...optionalCwd(server, ref) };
 }
 
 /**
@@ -369,17 +359,13 @@ function githubCopilot(server: McpServer): McpEntry {
     return {
       type: server.transport,
       url: render(server.url, dollarBraces),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, dollarBraces) }
-        : {}),
+      ...optionalHeaders(server, dollarBraces),
       tools: ["*"],
     };
   return {
     type: "local",
-    command: render(server.command, dollarBraces),
-    args: server.args.map((arg) => render(arg, dollarBraces)),
-    env: renderMap(server.env, dollarBraces),
-    ...(server.cwd === undefined ? {} : { cwd: render(server.cwd, dollarBraces) }),
+    ...stdioFields(server, dollarBraces),
+    ...optionalCwd(server, dollarBraces),
     tools: ["*"],
   };
 }
@@ -396,19 +382,13 @@ function opencode(server: McpServer): McpEntry {
   if (server.transport !== "stdio") {
     if (server.transport === "sse")
       throw new Skip(`uses SSE, and OpenCode's remote servers are streamable HTTP only`);
-    return {
-      type: "remote",
-      url: render(server.url, ref),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, ref) }
-        : {}),
-    };
+    return { type: "remote", url: render(server.url, ref), ...optionalHeaders(server, ref) };
   }
   return {
     type: "local",
     command: [server.command, ...server.args].map((part) => render(part, ref)),
     ...(Object.keys(server.env).length > 0 ? { environment: renderMap(server.env, ref) } : {}),
-    ...(server.cwd === undefined ? {} : { cwd: render(server.cwd, ref) }),
+    ...optionalCwd(server, ref),
   };
 }
 
@@ -480,9 +460,7 @@ function grok(server: McpServer): McpEntry {
     return {
       url: render(server.url, dollarBraces),
       ...(server.transport === "sse" ? { type: "sse" } : {}),
-      ...(Object.keys(server.headers).length > 0
-        ? { headers: renderMap(server.headers, dollarBraces) }
-        : {}),
+      ...optionalHeaders(server, dollarBraces),
     };
   if (server.cwd !== undefined && hasReference(server.cwd))
     throw new Skip(`has a variable in its cwd, which Grok does not expand`);
