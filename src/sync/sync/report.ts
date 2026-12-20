@@ -18,7 +18,7 @@ import { itemId, linkFiles } from "../files.ts";
 import { type Plan, type Source, type SyncHost } from "../plan.ts";
 import { type HookRun, type Report } from "../report.ts";
 import { type SourceResult, sourceFiles } from "../sources.ts";
-import { changesOf, itemSource, renamedFrom, recordSkills } from "./records.ts";
+import { changesOf, itemSource, recordSkills, skillRenames } from "./records.ts";
 import { type Run, sourceWon } from "./run.ts";
 
 /** Hooks run while the sync holds its lock, so a stuck one is stopped after this long. */
@@ -265,10 +265,7 @@ export async function buildReport(
       ...fileLinks.shadowed,
       ...entries.shadowed,
     ],
-    renamed: [...run.winners.keys()].flatMap((name) => {
-      const old = renamedFrom(run.state, run.winners, name);
-      return old === undefined ? [] : [{ from: old.from, to: name }];
-    }),
+    renamed: skillRenames(run.state, run.winners, run.byKey),
     edited: run.results.flatMap((result) =>
       result.edited.map((entry) => ({ source: result.id, ...entry })),
     ),
@@ -320,7 +317,7 @@ export function holdConflicts(run: Run, report: Report) {
 
 /** Records the linked skills in state.json, then runs the hooks the changes made due. */
 export async function recordAndRunHooks(run: Run, report: Report, publishedAt: string) {
-  recordSkills(run.state, run.winners, run.startedAt, publishedAt);
+  recordSkills(run.state, run.winners, run.startedAt, publishedAt, report.renamed);
   run.stateFile.save();
   run.doing = "running hooks";
   report.hooks = await runHooks(

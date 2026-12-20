@@ -1183,6 +1183,7 @@ describe("skill revisions from npm", () => {
     npmRegistry.publish("1.0.0", { a: body("a"), b: body("b") });
     const engine = host(() => plan([npm("review")]));
     await sync(places, engine);
+    const before = loadState(places).skills;
     write(live("a"), body("a", "mine"));
     npmRegistry.publish("2.0.0", { a: body("a", "updated"), b: body("b", "updated") });
     await sync(places, engine);
@@ -1190,6 +1191,13 @@ describe("skill revisions from npm", () => {
     npmRegistry.publish("3.0.0", { A: body("A", "updated"), B: body("B", "updated") });
     const report = await sync(places, engine);
     expect(report.ok, JSON.stringify(report.errors)).toBe(true);
+    expect(report.renamed).toEqual([
+      { from: "a", to: "A" },
+      { from: "b", to: "B" },
+    ]);
+    const after = loadState(places).skills;
+    expect(after.A!.addedAt).toBe(before.a!.addedAt);
+    expect(after.B!.addedAt).toBe(before.b!.addedAt);
     expect(readFileSync(live("A"), "utf8")).toBe(body("a", "mine"));
     expect(skillRevisions(loadState(places))).toMatchObject([
       { name: "A", status: "retained", installed: "1.0.0", upstream: "3.0.0" },
