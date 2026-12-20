@@ -205,8 +205,21 @@ export async function buildReport(
   forks: Awaited<ReturnType<typeof checkForks>>,
 ): Promise<Report> {
   const forked = new Set(Object.keys(run.loaded.root.forks).map(nameKey));
-  const linkedItem = (source: string, item: string) =>
-    fileLinks.links.some((link) => link.source === source && link.item === item);
+  // Two sources can offer the same item. Only changes from the one linked count.
+  const changed = new Map<string, Set<string>>();
+  for (const result of run.results) {
+    const items = changed.get(result.id) ?? new Set<string>();
+    for (const entry of result.files) if (entry.updated) items.add(itemId(entry.kind, entry.path));
+    if (items.size) changed.set(result.id, items);
+  }
+  const updated = new Set<string>();
+  for (const { source, item } of fileLinks.links) {
+    if (!changed.size) break;
+    const items = changed.get(source);
+    if (!items?.delete(item)) continue;
+    updated.add(item);
+    if (!items.size) changed.delete(source);
+  }
   return {
     version: 1,
     host: hostname(),
@@ -236,14 +249,7 @@ export async function buildReport(
       total: fileLinks.links.length,
       links: fileLinks.links,
       added: fileLinks.created,
-      updated: sortedSet(
-        run.results.flatMap((result) =>
-          result.files
-            .filter((entry) => entry.updated)
-            .map((entry) => itemId(entry.kind, entry.path))
-            .filter((item) => linkedItem(result.id, item)),
-        ),
-      ),
+      updated: [...updated].sort(),
       removed: fileLinks.removed,
       replaced: fileLinks.replaced,
       adopted: fileLinks.adopted,
