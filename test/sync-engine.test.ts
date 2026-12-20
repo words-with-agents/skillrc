@@ -1178,6 +1178,25 @@ describe("skill revisions from npm", () => {
   }
   const live = (name: string) => join(places.state, "store", "pkg", "live", name, "SKILL.md");
 
+  it("keeps local edits and pending updates with skills renamed only in case", async () => {
+    const npmRegistry = registry();
+    npmRegistry.publish("1.0.0", { a: body("a"), b: body("b") });
+    const engine = host(() => plan([npm("review")]));
+    await sync(places, engine);
+    write(live("a"), body("a", "mine"));
+    npmRegistry.publish("2.0.0", { a: body("a", "updated"), b: body("b", "updated") });
+    await sync(places, engine);
+
+    npmRegistry.publish("3.0.0", { A: body("A", "updated"), B: body("B", "updated") });
+    const report = await sync(places, engine);
+    expect(report.ok, JSON.stringify(report.errors)).toBe(true);
+    expect(readFileSync(live("A"), "utf8")).toBe(body("a", "mine"));
+    expect(skillRevisions(loadState(places))).toMatchObject([
+      { name: "A", status: "retained", installed: "1.0.0", upstream: "3.0.0" },
+      { name: "B", status: "review", installed: "1.0.0", upstream: "3.0.0" },
+    ]);
+  });
+
   it("does not say a locally edited skill dropped from the package is installed at the new version", async () => {
     const npmRegistry = registry();
     npmRegistry.publish("1.0.0", { a: body("a"), b: body("b", "b1") });
