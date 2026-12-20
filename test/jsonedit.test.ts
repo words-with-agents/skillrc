@@ -71,6 +71,18 @@ describe("editJsonText", () => {
     ).toBe(`{\n  "sources": [\n    { "id": "b", "git": "y", "exclude": ["k", "l"] }\n  ]\n}\n`);
   });
 
+  it("removes separate runs and appends after the last surviving member", () => {
+    const text = '{ "a": 0, "b": 1, "c": 2, "d": 3, "e": [0, 1, 2, 3, 4], "f": 5 }';
+    const after = { b: 10, e: [1, 3], g: 6, h: 7 };
+    expect(editJsonText(text, JSON.parse(text), after)).toBe(
+      '{ "b": 10, "e": [1, 3], "g": 6, "h": 7 }',
+    );
+  });
+
+  it("declines an insertion before a surviving member", () => {
+    expect(editJsonText('{"a":1,"c":3}', { a: 1, c: 3 }, { a: 1, b: 2, c: 3 })).toBeUndefined();
+  });
+
   it("keeps CRLF line endings and tabs", () => {
     const text = `{\r\n\t"sources": [\r\n\t\t{ "id": "a", "git": "x" }\r\n\t]\r\n}\r\n`;
     expect(

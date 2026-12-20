@@ -46,8 +46,11 @@ function offsets(text: string, duplicates: string[]): Node | undefined {
       const [key, value] = memberParts(member);
       return { key: String(key.value), keyStart: key.offset, value: node(value) };
     });
-    for (const [i, { key }] of members.entries())
-      if (members.findIndex((member) => member.key === key) < i) duplicates.push(key);
+    const seen = new Set<string>();
+    for (const { key } of members) {
+      if (seen.has(key)) duplicates.push(key);
+      else seen.add(key);
+    }
     return { ...range, members };
   };
   return node(root);
@@ -89,15 +92,18 @@ function addAfter(ed: Editor, container: Node, last: Node | undefined, entries: 
 }
 
 /** How a new value is written next to `sibling` (or in an empty container). */
-function layoutValue(ed: Editor, value: unknown, sibling: Node | undefined, container: Node) {
+function valueWriter(ed: Editor, sibling: Node | undefined, container: Node) {
+  if (sibling && !multiline(ed, sibling)) return inline;
   const { text, layout } = ed;
   const indent =
     sibling && startsLine(text, sibling.start)
       ? indentAt(text, sibling.start)
       : indentAt(text, container.start) + layout.unit;
   // Beside a multi-line sibling, or alone in an empty container, an object or array gets lines.
-  const lines = sibling ? multiline(ed, sibling) : isRecord(value) || Array.isArray(value);
-  return lines ? block(value, indent, layout) : inline(value);
+  return (value: unknown) =>
+    sibling || isRecord(value) || Array.isArray(value)
+      ? block(value, indent, layout)
+      : inline(value);
 }
 
 function replace(ed: Editor, node: Node, value: unknown) {
@@ -110,7 +116,7 @@ function replace(ed: Editor, node: Node, value: unknown) {
   });
 }
 
-/** Removes entries `drop` (indexes) from a container whose entries span `spans`. */
+/** Removes entries `drop` (ascending indexes) from a container whose entries span `spans`. */
 function removeEntries(
   { edits }: Editor,
   container: Node,
@@ -123,14 +129,16 @@ function removeEntries(
   }
   // Each run of dropped entries goes with the comma before it, or for a run at the start, the
   // comma after it.
-  for (let a = 0; a < spans.length; a++) {
-    if (!drop.includes(a)) continue;
+  for (let i = 0; i < drop.length; i++) {
+    const a = drop[i]!;
     let b = a;
-    while (drop.includes(b + 1)) b++;
+    while (drop[i + 1] === b + 1) {
+      i++;
+      b++;
+    }
     const [first, last, previous, next] = [spans[a], spans[b], spans[a - 1], spans[b + 1]];
     if (previous && last) edits.push({ start: previous.end, end: last.end, text: "" });
     else if (first && next) edits.push({ start: first.start, end: next.start, text: "" });
-    a = b;
   }
 }
 
@@ -138,12 +146,7 @@ function walkArray(ed: Editor, node: Node, items: Node[], from: unknown[], to: u
   const last = items.at(-1);
   // Items appended, or items taken out: each kept item stays where it is.
   if (to.length >= from.length && from.every((item, i) => sameJson(item, to[i]))) {
-    addAfter(
-      ed,
-      node,
-      last,
-      to.slice(from.length).map((item) => layoutValue(ed, item, last, node)),
-    );
+    addAfter(ed, node, last, to.slice(from.length).map(valueWriter(ed, last, node)));
     return true;
   }
   if (to.length < from.length) {
@@ -177,31 +180,36 @@ function walkObject(
     // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- Object.hasOwn(to, member.key) guards this read two lines up
     if (!walk(ed, member.value, before, to[member.key])) return false;
   }
-  const spans = members.map((member) => ({ start: member.keyStart, end: member.value.end }));
-  const added = Object.keys(to).filter((key) => !Object.hasOwn(from, key));
-  // Members are appended; a new member that is not last in `to` would change the key order.
   const order = Object.keys(to);
-  if (added.some((key, i) => order.indexOf(key) !== order.length - added.length + i)) return false;
+  const added = order.filter((key) => !Object.hasOwn(from, key));
+  // Members are appended; a new member that is not last in `to` would change the key order.
+  if (added.some((key, i) => order[order.length - added.length + i] !== key)) return false;
   const [first, lastMember] = [members[0], members.at(-1)];
   if (first && lastMember && drop.length === members.length && added.length > 0) {
     // Every member replaced: one edit, laid out like the first member was.
+    const write = valueWriter(ed, first.value, node);
     const lineBreak = multiline(ed, node) && startsLine(ed.text, first.keyStart);
     ed.edits.push({
       start: first.keyStart,
       end: lastMember.value.end,
       text: added
-        .map((key) => `${JSON.stringify(key)}: ${layoutValue(ed, to[key], first.value, node)}`)
+        .map((key) => `${JSON.stringify(key)}: ${write(to[key])}`)
         .join(lineBreak ? `,${ed.layout.eol}${indentAt(ed.text, first.keyStart)}` : ", "),
     });
     return true;
   }
-  if (drop.length > 0) removeEntries(ed, node, spans, drop);
-  const last = members.filter((_, i) => !drop.includes(i)).at(-1);
+  if (drop.length > 0) {
+    const spans = members.map((member) => ({ start: member.keyStart, end: member.value.end }));
+    removeEntries(ed, node, spans, drop);
+  }
+  if (added.length === 0) return true;
+  const last = members.findLast((member) => Object.hasOwn(to, member.key));
+  const write = valueWriter(ed, last?.value, node);
   addAfter(
     ed,
     node,
     last && { start: last.keyStart, end: last.value.end },
-    added.map((key) => `${JSON.stringify(key)}: ${layoutValue(ed, to[key], last?.value, node)}`),
+    added.map((key) => `${JSON.stringify(key)}: ${write(to[key])}`),
   );
   return true;
 }
@@ -246,9 +254,15 @@ export function editJsonText(
   }
   const ed: Editor = { text, layout: layoutOf(text), edits: [] };
   if (!walk(ed, root, before, after)) return undefined;
-  let out = text;
-  for (const edit of ed.edits.sort((a, b) => b.start - a.start))
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  // An insertion can start at the same comma as a deletion. Emit it before skipping the comma.
+  const parts: string[] = [];
+  let start = 0;
+  for (const edit of ed.edits.sort((a, b) => a.start - b.start || a.end - b.end)) {
+    parts.push(text.slice(start, edit.start), edit.text);
+    start = edit.end;
+  }
+  parts.push(text.slice(start));
+  const out = parts.join("");
   try {
     return sameJson(JSON.parse(out.replace(/^﻿/, "")), after) ? out : undefined;
   } catch {
