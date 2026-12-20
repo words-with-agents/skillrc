@@ -210,12 +210,20 @@ export function carryRenames(
   staged: ReadonlyMap<string, string>,
 ) {
   const upstream = chosen.filter((skill) => staged.has(skill.name));
+  if (upstream.every((skill) => state.skills[skill.name])) return;
   const now = new Set(upstream.map((skill) => skill.name));
+  const previous = new Map<string, [string, InstalledCopy]>();
+  for (const entry of Object.entries(state.skills)) {
+    const [name] = entry;
+    if (now.has(name)) continue;
+    const key = nameKey(name);
+    if (!previous.has(key)) previous.set(key, entry);
+  }
+  if (!previous.size) return;
+  const renamed = new Map<string, string>();
   for (const skill of upstream) {
     if (state.skills[skill.name]) continue;
-    const prior = Object.entries(state.skills).find(
-      ([name]) => !now.has(name) && nameKey(name) === nameKey(skill.name),
-    );
+    const prior = previous.get(nameKey(skill.name));
     if (prior === undefined) continue;
     const [old, record] = prior;
     if (!ctx.dryRun) {
@@ -234,9 +242,11 @@ export function carryRenames(
       state.pending[skill.name] = state.pending[old];
       delete state.pending[old];
     }
-    for (const entry of [...out.edited, ...out.pending])
-      if (entry.skill === old) entry.skill = skill.name;
+    renamed.set(old, skill.name);
   }
+  if (renamed.size)
+    for (const entry of [...out.edited, ...out.pending])
+      entry.skill = renamed.get(entry.skill) ?? entry.skill;
 }
 
 /** The folder of a skill's files in what `changed` lists. */
