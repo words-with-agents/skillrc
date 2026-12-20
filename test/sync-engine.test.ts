@@ -209,27 +209,57 @@ function recorder() {
   return { changes, calls, editForks };
 }
 
+function cloneHost(url: string, dir: string, update: "auto" | "review") {
+  return host(() =>
+    plan([
+      {
+        kind: "clone",
+        id: "working",
+        git: url,
+        path: dir,
+        adopt: false,
+        followLinks: false,
+        update,
+        origin: planFile,
+      },
+    ]),
+  );
+}
+
 describe("the sync engine under another program's name", () => {
+  it("reviews both paths of a rename and holds edits to the old path", async () => {
+    const old = " old.md";
+    const next = "new.md";
+    const remote = upstream("clone", {
+      [old]: "original",
+      "skills/note/SKILL.md": skillMd("note"),
+    });
+    const dir = join(root, "working");
+    const engine = cloneHost(remote.url, dir, "review");
+    const installed = await sync(places, engine);
+    expect(installed.sources[0]?.changed).toContain(old);
+    git(dir, "config", "diff.renames", "true");
+    git(join(root, "upstream", "clone"), "mv", old, next);
+    remote.commit({});
+    const review = await sync(places, engine);
+    expect(review.pending[0]?.files).toEqual([old, next]);
+
+    write(join(dir, old), "mine");
+    const held = await sync(places, engine, { apply: "working" });
+    expect(held.held[0]?.files).toEqual([old]);
+    expect(readFileSync(join(dir, old), "utf8")).toBe("mine");
+    write(join(dir, old), "original");
+    const applied = await sync(places, engine, { apply: "working" });
+    expect(applied.sources[0]?.changed).toEqual([old, next]);
+  });
+
   it.each([false, true])(
     "reports the working clone's actual commit (squash: %s)",
     async (squash) => {
       const file = "skills/note/SKILL.md";
       const remote = upstream("clone", { [file]: skillMd("note", "before") });
       const dir = join(root, "working");
-      const engine = host(() =>
-        plan([
-          {
-            kind: "clone",
-            id: "working",
-            git: remote.url,
-            path: dir,
-            adopt: false,
-            followLinks: false,
-            update: "auto",
-            origin: planFile,
-          },
-        ]),
-      );
+      const engine = cloneHost(remote.url, dir, "auto");
       const installed = await sync(places, engine);
       expect(installed.sources[0]).toMatchObject({ status: "installed", to: remote.head() });
       const before = remote.head();
