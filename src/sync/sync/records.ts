@@ -24,23 +24,30 @@ import { activeMergeRecovery } from "../edits.ts";
 import { itemId, itemName, itemPath, parseItemId } from "../files.ts";
 import { ITEM_KINDS, type Plan } from "../plan.ts";
 import type { SourceResult } from "../sources.ts";
-import type { SkillRecord } from "../skill-record.ts";
+import type { Report } from "../report.ts";
 import type { State } from "../state.ts";
 
-/** The skill of the same source that `name` renames, when the two differ only in case or Unicode form. */
-export function renamedFrom(
+/** Match disappearing names to the winners in report order, within the same source. */
+export function skillRenames(
   state: State,
   winners: ReadonlyMap<string, DesiredLink>,
-  name: string,
-): { from: string; record: SkillRecord } | undefined {
-  if (state.skills[name]) return undefined;
-  const found = Object.entries(state.skills).find(
-    ([old, record]) =>
-      !winners.has(old) &&
-      nameKey(old) === nameKey(name) &&
-      record.source === winners.get(name)?.source,
-  );
-  return found && { from: found[0], record: found[1] };
+  byKey: ReadonlyMap<string, DesiredLink>,
+): Report["renamed"] {
+  const added = [...winners.keys()].filter((name) => !state.skills[name]);
+  if (!added.length) return [];
+  const previous = new Map<string, string>();
+  for (const from of Object.keys(state.skills)) {
+    if (winners.has(from)) continue;
+    const winner = byKey.get(nameKey(from));
+    if (winner && winner.source === state.skills[from]!.source && !previous.has(winner.name))
+      previous.set(winner.name, from);
+  }
+  const renamed: Report["renamed"] = [];
+  for (const to of added) {
+    const from = previous.get(to);
+    if (from !== undefined) renamed.push({ from, to });
+  }
+  return renamed;
 }
 
 function latestTime(previous: string | undefined, next: string): string;
@@ -64,7 +71,9 @@ export function recordSkills(
   winners: Map<string, DesiredLink>,
   now: string,
   publishedAt: string,
+  renamed: Report["renamed"],
 ) {
+  const arrivals = new Map(renamed.map(({ from, to }) => [to, state.skills[from]!.addedAt]));
   let changed: string | undefined;
   for (const [name, link] of winners) {
     const record = state.skills[name];
@@ -72,9 +81,8 @@ export function recordSkills(
     const touched = latestTime(changes?.skills[name], changes?.all);
     if (!record) {
       // Renamed only in case or Unicode form: the same skill, so it keeps when it arrived.
-      const old = renamedFrom(state, winners, name);
       const changedAt = touched ?? now;
-      const addedAt = old === undefined ? publishedAt : old.record.addedAt;
+      const addedAt = arrivals.get(name) ?? publishedAt;
       state.skills[name] = { source: link.source, dir: link.target, addedAt, changedAt };
       changed = latestTime(changed, changedAt);
     } else if (record.source !== link.source || record.dir !== link.target || touched) {
