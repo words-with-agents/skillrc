@@ -275,7 +275,10 @@ async function moveClone(
   out: SourceResult,
   clashes: Clashes,
 ) {
-  const incoming = await gitFiles(["diff", "--name-only", "-z", before, commit], dir);
+  // A rename also removes the old path, which may have local edits or match a hook.
+  const changes = (to: string) =>
+    gitFiles(["diff", "--no-renames", "--name-only", "-z", before, to, "--"], dir);
+  const incoming = await changes(commit);
   if (source.update === "review" && !ctx.apply) {
     out.status = "review";
     out.pending = [{ skill: "*", reason: "review", files: incoming }];
@@ -300,15 +303,12 @@ async function moveClone(
   out.status = "updated";
   out.to = move === MOVES.upstream ? await gitOut(["rev-parse", "HEAD"], dir) : commit;
   if (out.to === before) return;
-  const changed =
-    out.to === commit
-      ? incoming
-      : await gitFiles(["diff", "--name-only", "-z", before, out.to], dir);
+  const changed = out.to === commit ? incoming : await changes(out.to);
   out.changed = [...new Set([...out.changed, ...changed])];
 }
 
 async function gitFiles(args: string[], dir: string): Promise<string[]> {
-  return (await gitOut(args, dir)).split("\0").filter(Boolean);
+  return (await git(args, { cwd: dir })).stdout.split("\0").filter(Boolean);
 }
 
 async function fetchAllUsesOnlyUpstream(dir: string, remote: string): Promise<boolean> {
