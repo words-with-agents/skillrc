@@ -262,32 +262,50 @@ function writeLink(linking: Linking, name: string, link: DesiredLink, replacing:
 /** A skill renamed only in case or Unicode form (alpha to Alpha) keeps its entry, renamed. */
 function renameRecorded(linking: Linking) {
   const { dir, dryRun, manifest, wanted } = linking;
+  const previewPaths = new Map<string, string>();
+  let candidates: Map<string, string[]> | undefined;
   for (const link of wanted.values()) {
     if (manifest.links[link.name]) continue;
-    const old = Object.entries(manifest.links).find(
-      ([name]) => !wanted.has(name) && nameKey(name) === nameKey(link.name),
+    candidates ??= Map.groupBy(
+      Object.keys(manifest.links).filter((name) => !wanted.has(name)),
+      nameKey,
     );
-    if (old === undefined) continue;
-    const [oldName, record] = old;
+    const matches = candidates.get(nameKey(link.name));
+    if (!matches?.length) continue;
+    const oldName = matches[0]!;
+    const record = manifest.links[oldName]!;
+    const from = join(dir, oldName);
+    const to = join(dir, link.name);
     try {
+      // A stale record must not give us ownership of a different link at the new spelling.
+      const current = lstat(from);
+      if (!current) continue;
       if (
-        !dryRun &&
-        lstat(join(dir, oldName)) &&
-        !renameFolder(join(dir, oldName), join(dir, link.name))
+        record.kind === "copy"
+          ? !current.isDirectory()
+          : !current.isSymbolicLink() || !samePath(linkTarget(from), record.target)
       )
         continue;
+      if (dryRun) {
+        const destination = lstat(to);
+        if (destination && (destination.dev !== current.dev || destination.ino !== current.ino))
+          continue;
+        previewPaths.set(link.name, from);
+      } else if (!renameFolder(from, to)) continue;
       manifest.links[link.name] = record;
       delete manifest.links[oldName];
+      matches.shift();
     } catch (error) {
       failed(linking, oldName, error);
     }
   }
+  return previewPaths;
 }
 
 /** Brings `link.name` in line with the link, leaving what the program did not make. */
-function linkOne(linking: Linking, link: DesiredLink) {
+function linkOne(linking: Linking, link: DesiredLink, previewPath: string | undefined) {
   const { places, dir, copy, dryRun, report, manifest } = linking;
-  const path = join(dir, link.name);
+  const path = previewPath ?? join(dir, link.name);
   const current = lstat(path);
   const record = manifest.links[link.name];
   if (!current) {
@@ -407,10 +425,10 @@ export function linkTargetDir(
     else wanted.set(link.name, link);
   }
   const linking: Linking = { places, dir, copy, dryRun, report, manifest, wanted };
-  renameRecorded(linking);
+  const previewPaths = renameRecorded(linking);
   for (const link of wanted.values()) {
     try {
-      linkOne(linking, link);
+      linkOne(linking, link, previewPaths.get(link.name));
     } catch (error) {
       failed(linking, link.name, error);
     }
