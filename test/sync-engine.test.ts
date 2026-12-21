@@ -33,6 +33,7 @@ import {
   mergeSkill,
   type Plan,
   type PlanEdit,
+  type Report,
   type Source,
   loadState,
   skillRevisions,
@@ -365,26 +366,40 @@ describe("the sync engine under another program's name", () => {
     },
   );
 
-  it("keeps a skill in a former folder while the folder that replaced it has no usable copy", async () => {
+  async function formerSkills(
+    mode: "copy" | "link",
+    files: Record<string, string> = { "note/SKILL.md": skillMd("note", "note body") },
+    former = join(root, "former-skills"),
+  ) {
     const folder = join(root, "mine");
-    write(join(folder, "skills", "blocked", "SKILL.md"), skillMd("blocked", "blocked body"));
-    write(join(folder, "skills", "moved", "SKILL.md"), skillMd("moved", "moved body"));
+    for (const [file, text] of Object.entries(files)) write(join(folder, "skills", file), text);
     const current = plan([local("mine", folder)]);
-    const former = join(root, "former-skills");
     const before: SyncHost = {
       ...host(() => current),
       targets: async () => [{ dir: former, agents: ["fake"] }],
     };
-    expect((await sync(places, before)).ok).toBe(true);
+    const installed = await sync(places, before, mode === "copy" ? { copy: true } : undefined);
+    expect(installed.ok, JSON.stringify(installed.errors)).toBe(true);
+
+    const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
+    const withReplacement: SyncHost = {
+      ...after,
+      replacementTargets: () => new Map([[former, new Set([target])]]),
+    };
+    const record = join(former, ".toolkit-manifest.json");
+    const removed = (report: Report) => report.targets.find(({ dir }) => dir === former)?.removed;
+    return { former, record, after, withReplacement, removed };
+  }
+
+  it("keeps a skill in a former folder while the folder that replaced it has no usable copy", async () => {
+    const { former, withReplacement: after } = await formerSkills("link", {
+      "blocked/SKILL.md": skillMd("blocked", "blocked body"),
+      "moved/SKILL.md": skillMd("moved", "moved body"),
+    });
     expect(readdirSync(former).sort()).toEqual([".toolkit-manifest.json", "blocked", "moved"]);
 
     // A folder of the user's own sits where the skill would go, so the new folder cannot take it.
     mkdirSync(join(target, "blocked"), { recursive: true });
-    const after: SyncHost = {
-      ...host(() => current),
-      formerTargets: () => [former],
-      replacementTargets: () => new Map([[former, new Set([target])]]),
-    };
     await sync(places, after);
     expect(existsSync(join(former, "blocked", "SKILL.md"))).toBe(true);
     expect(existsSync(join(former, "moved"))).toBe(false);
@@ -401,22 +416,18 @@ describe("the sync engine under another program's name", () => {
   it.each(["first", "second"])(
     "keeps a skill in a former folder named twice, with its replacement under the %s name",
     async (mapped) => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "blocked", "SKILL.md"), skillMd("blocked", "blocked body"));
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "old", "skills");
-      const before: SyncHost = {
-        ...host(() => current),
-        targets: async () => [{ dir: former, agents: ["fake"] }],
-      };
-      expect((await sync(places, before)).ok).toBe(true);
+      const { former, after: base } = await formerSkills(
+        "link",
+        { "blocked/SKILL.md": skillMd("blocked", "blocked body") },
+        join(root, "old", "skills"),
+      );
       // A link in a parent folder gives the former folder a second path.
       symlinkSync(join(root, "old"), join(root, "linked"), "junction");
       const names = [former, join(root, "linked", "skills")];
 
       mkdirSync(join(target, "blocked"), { recursive: true });
       const after: SyncHost = {
-        ...host(() => current),
+        ...base,
         formerTargets: () => names,
         replacementTargets: () =>
           new Map([[names[mapped === "first" ? 0 : 1]!, new Set([target])]]),
@@ -435,22 +446,9 @@ describe("the sync engine under another program's name", () => {
   it.each(["dependent link", "interrupted rename"])(
     "keeps a former skill with a %s",
     async (scenario) => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "former-skills");
+      const { former, record, withReplacement: after } = await formerSkills("link");
       const formerNote = join(former, "note");
       const nextNote = join(target, "note");
-      const record = join(former, ".toolkit-manifest.json");
-      expect(
-        (
-          await sync(places, {
-            ...host(() => current),
-            targets: async () => [{ dir: former, agents: ["fake"] }],
-          })
-        ).ok,
-      ).toBe(true);
-
       mkdirSync(target, { recursive: true });
       if (scenario === "dependent link") {
         const intermediate = join(root, "alias");
@@ -460,11 +458,6 @@ describe("the sync engine under another program's name", () => {
         mkdirSync(nextNote);
         renameSync(formerNote, `${formerNote}.2147483647.rename`);
       }
-      const after: SyncHost = {
-        ...host(() => current),
-        formerTargets: () => [former],
-        replacementTargets: () => new Map([[former, new Set([target])]]),
-      };
       await sync(places, after, { dryRun: true });
       expect(existsSync(formerNote)).toBe(scenario === "dependent link");
       await sync(places, after);
@@ -509,18 +502,8 @@ describe("the sync engine under another program's name", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "leaves a copy in a former folder it cannot write to, and removes it once it can",
     async () => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "former-skills");
-      const record = join(former, ".toolkit-manifest.json");
-      const before: SyncHost = {
-        ...host(() => current),
-        targets: async () => [{ dir: former, agents: ["fake"] }],
-      };
-      expect((await sync(places, before, { copy: true })).ok).toBe(true);
+      const { former, record, after, removed } = await formerSkills("copy");
       const recorded = readFileSync(record, "utf8");
-      const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
 
       chmodSync(former, 0o555);
       try {
@@ -528,7 +511,7 @@ describe("the sync engine under another program's name", () => {
         const preview = await sync(places, after, { dryRun: true });
         expect(preview.ok).toBe(false);
         expect(JSON.stringify(preview.errors)).toContain(join("former-skills", "note"));
-        expect(preview.targets.find(({ dir }) => dir === former)?.removed).toEqual([]);
+        expect(removed(preview)).toEqual([]);
         const blocked = await sync(places, after);
         expect(blocked.ok).toBe(false);
         expect(JSON.stringify(blocked.errors)).toContain("former-skills");
@@ -549,18 +532,7 @@ describe("the sync engine under another program's name", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "says in a dry run that a link in a read-only former folder stays, as the real run does",
     async () => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "former-skills");
-      const before: SyncHost = {
-        ...host(() => current),
-        targets: async () => [{ dir: former, agents: ["fake"] }],
-      };
-      expect((await sync(places, before)).ok).toBe(true);
-      const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
-      const removed = (report: Awaited<ReturnType<typeof sync>>) =>
-        report.targets.find(({ dir }) => dir === former)?.removed;
+      const { former, after, removed } = await formerSkills("link");
 
       chmodSync(former, 0o555);
       try {
@@ -581,19 +553,10 @@ describe("the sync engine under another program's name", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "says in a dry run that a copy with a read-only folder inside stays, as the real run does",
     async () => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-      write(join(folder, "skills", "note", "assets", "guide.txt"), "guide");
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "former-skills");
-      const before: SyncHost = {
-        ...host(() => current),
-        targets: async () => [{ dir: former, agents: ["fake"] }],
-      };
-      expect((await sync(places, before, { copy: true })).ok).toBe(true);
-      const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
-      const removed = (report: Awaited<ReturnType<typeof sync>>) =>
-        report.targets.find(({ dir }) => dir === former)?.removed;
+      const { former, after, removed } = await formerSkills("copy", {
+        "note/SKILL.md": skillMd("note", "note body"),
+        "note/assets/guide.txt": "guide",
+      });
 
       // Wherever the copy is: under its name, or where a run that deleted part of it left the rest.
       const assets = () => {
@@ -621,22 +584,9 @@ describe("the sync engine under another program's name", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "reports no error for a read-only former folder whose only skill stays",
     async () => {
-      const folder = join(root, "mine");
-      write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-      const current = plan([local("mine", folder)]);
-      const former = join(root, "former-skills");
-      const before: SyncHost = {
-        ...host(() => current),
-        targets: async () => [{ dir: former, agents: ["fake"] }],
-      };
-      expect((await sync(places, before, { copy: true })).ok).toBe(true);
+      const { former, withReplacement: after } = await formerSkills("copy");
       // A folder of the user's own blocks the replacement, so the former copy is kept.
       mkdirSync(join(target, "note"), { recursive: true });
-      const after: SyncHost = {
-        ...host(() => current),
-        formerTargets: () => [former],
-        replacementTargets: () => new Map([[former, new Set([target])]]),
-      };
 
       chmodSync(former, 0o555);
       try {
@@ -652,19 +602,11 @@ describe("the sync engine under another program's name", () => {
   );
 
   it.each([false, true])("handles former copy deletion failure (partial: %s)", async (partial) => {
-    const folder = join(root, "mine");
-    write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-    write(join(folder, "skills", "note", "keep.txt"), "remainder");
-    const current = plan([local("mine", folder)]);
-    const former = join(root, "former-skills");
-    const record = join(former, ".toolkit-manifest.json");
-    const before: SyncHost = {
-      ...host(() => current),
-      targets: async () => [{ dir: former, agents: ["fake"] }],
-    };
-    expect((await sync(places, before, { copy: true })).ok).toBe(true);
+    const { former, record, after, removed } = await formerSkills("copy", {
+      "note/SKILL.md": skillMd("note", "note body"),
+      "note/keep.txt": "remainder",
+    });
     const recorded = readFileSync(record, "utf8");
-    const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
 
     // The copy moves aside, then its removal fails once.
     const remove = fs.rmSync;
@@ -700,22 +642,14 @@ describe("the sync engine under another program's name", () => {
     // The next run finishes what is left of it.
     const retried = await sync(places, after);
     expect(retried.ok, JSON.stringify(retried.errors)).toBe(true);
-    expect(retried.targets.find(({ dir }) => dir === former)?.removed).toEqual(["note"]);
+    expect(removed(retried)).toEqual(["note"]);
     expect(readdirSync(former)).toEqual([]);
   });
 
   /** A former copy, optionally left by a run stopped before or after moving it aside. */
   async function stoppedMidRemoval(moved: boolean | "fresh" = true) {
-    const folder = join(root, "mine");
-    write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-    const current = plan([local("mine", folder)]);
-    const former = join(root, "former-skills");
-    const record = join(former, ".toolkit-manifest.json");
-    const before: SyncHost = {
-      ...host(() => current),
-      targets: async () => [{ dir: former, agents: ["fake"] }],
-    };
-    expect((await sync(places, before, { copy: true })).ok).toBe(true);
+    const skills = await formerSkills("copy");
+    const { former, record } = skills;
     const staged = join(former, ".pruning-Ab12Cd");
     if (moved !== "fresh") {
       mkdirSync(staged);
@@ -724,10 +658,7 @@ describe("the sync engine under another program's name", () => {
       manifest.links.note.pruneAside = ".pruning-Ab12Cd";
       writeFileSync(record, JSON.stringify(manifest));
     }
-    const after: SyncHost = { ...host(() => current), formerTargets: () => [former] };
-    const removed = (report: Awaited<ReturnType<typeof sync>>) =>
-      report.targets.find(({ dir }) => dir === former)?.removed;
-    return { former, record, staged, after, removed, current };
+    return { ...skills, staged };
   }
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([false, true])(
@@ -789,14 +720,9 @@ describe("the sync engine under another program's name", () => {
   );
 
   it("puts a moved-aside former copy back while the agent still needs it there", async () => {
-    const { former, record, current, removed } = await stoppedMidRemoval();
+    const { former, record, withReplacement: needed, removed } = await stoppedMidRemoval();
     // A folder of the user's own blocks the replacement, so the former copy is the one in use.
     mkdirSync(join(target, "note"), { recursive: true });
-    const needed: SyncHost = {
-      ...host(() => current),
-      formerTargets: () => [former],
-      replacementTargets: () => new Map([[former, new Set([target])]]),
-    };
 
     const preview = await sync(places, needed, { dryRun: true });
     expect(existsSync(join(former, "note"))).toBe(false);
@@ -811,14 +737,9 @@ describe("the sync engine under another program's name", () => {
   });
 
   it("reports a moved-aside copy that lost a file while the agent still needs it", async () => {
-    const { former, record, staged, current } = await stoppedMidRemoval();
+    const { record, staged, withReplacement: needed } = await stoppedMidRemoval();
     rmSync(join(staged, "copy", "SKILL.md"));
     mkdirSync(join(target, "note"), { recursive: true });
-    const needed: SyncHost = {
-      ...host(() => current),
-      formerTargets: () => [former],
-      replacementTargets: () => new Map([[former, new Set([target])]]),
-    };
 
     const report = await sync(places, needed);
     expect(JSON.stringify(report.errors)).toContain("incomplete cleanup");
@@ -916,36 +837,22 @@ describe("the sync engine under another program's name", () => {
 
   it("removes a former copy whose name is as long as a name can be", async () => {
     const name = "n".repeat(255);
-    const folder = join(root, "mine");
-    write(join(folder, "skills", name, "SKILL.md"), skillMd(name, "long body"));
-    const current = plan([local("mine", folder)]);
-    const former = join(root, "former-skills");
-    const before: SyncHost = {
-      ...host(() => current),
-      targets: async () => [{ dir: former, agents: ["fake"] }],
-    };
-    expect((await sync(places, before, { copy: true })).ok).toBe(true);
+    const { former, after } = await formerSkills("copy", {
+      [`${name}/SKILL.md`]: skillMd(name, "long body"),
+    });
     expect(existsSync(join(former, name, "SKILL.md"))).toBe(true);
 
-    const pruned = await sync(places, { ...host(() => current), formerTargets: () => [former] });
+    const pruned = await sync(places, after);
     expect(pruned.ok, JSON.stringify(pruned.errors)).toBe(true);
     expect(readdirSync(former)).toEqual([]);
   });
 
   it("leaves a folder of the user's alone whatever its name while it removes a former copy", async () => {
-    const folder = join(root, "mine");
-    write(join(folder, "skills", "note", "SKILL.md"), skillMd("note", "note body"));
-    const current = plan([local("mine", folder)]);
-    const former = join(root, "former-skills");
-    const before: SyncHost = {
-      ...host(() => current),
-      targets: async () => [{ dir: former, agents: ["fake"] }],
-    };
-    expect((await sync(places, before, { copy: true })).ok).toBe(true);
+    const { former, after } = await formerSkills("copy");
     write(join(former, `.pruning.${process.pid}`, "mine.txt"), "mine");
     write(join(former, ".pruning-", "mine.txt"), "mine");
 
-    const pruned = await sync(places, { ...host(() => current), formerTargets: () => [former] });
+    const pruned = await sync(places, after);
     expect(pruned.ok, JSON.stringify(pruned.errors)).toBe(true);
     expect(readdirSync(former).sort()).toEqual([".pruning-", `.pruning.${process.pid}`].sort());
     expect(readFileSync(join(former, `.pruning.${process.pid}`, "mine.txt"), "utf8")).toBe("mine");
