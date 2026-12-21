@@ -1,7 +1,20 @@
 // What the two JSON editors (configfile.ts, jsonedit.ts) share: how they read a file's layout, and
 // write a new value to match it (line endings, indentation, where a line starts), and the members
 // of a jsonc-parser tree.
+import { createRequire } from "node:module";
 import type { Node } from "jsonc-parser";
+
+const require = createRequire(import.meta.url);
+let jsoncModule: typeof import("jsonc-parser") | undefined;
+
+/** Loads jsonc-parser on first use through its CommonJS entry (its ESM build omits extensions). */
+export function loadJsonc(): typeof import("jsonc-parser") {
+  if (!jsoncModule) {
+    // SAFETY: "jsonc-parser" is a direct runtime dependency whose CJS exports match its package types.
+    jsoncModule = require("jsonc-parser") as typeof import("jsonc-parser");
+  }
+  return jsoncModule;
+}
 
 /** Whether two values print the same JSON, key order included, which the editors keep. */
 export const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

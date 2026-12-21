@@ -4,9 +4,7 @@
  * blank lines). A new array item or object member copies the layout of its siblings.
  */
 
-// By the package name: Node loads its UMD main as CommonJS. Its ESM build imports files without
-// extensions, which Node can't resolve.
-import { type Node as TreeNode, type ParseError, parseTree } from "jsonc-parser";
+import type { Node as TreeNode, ParseError } from "jsonc-parser";
 import { isRecord } from "./fs.ts";
 import {
   type Layout,
@@ -14,6 +12,7 @@ import {
   indentAt,
   inline,
   layoutOf,
+  loadJsonc,
   memberParts,
   sameJson,
   startsLine,
@@ -35,7 +34,7 @@ interface Node {
 function offsets(text: string, duplicates: string[]): Node | undefined {
   const errors: ParseError[] = [];
   // A byte order mark reads as a space, which keeps every offset.
-  const root = parseTree(text.replace(/^﻿/, " "), errors, { disallowComments: true });
+  const root = loadJsonc().parseTree(text.replace(/^﻿/, " "), errors, { disallowComments: true });
   if (!root || errors.length > 0) return undefined;
   const node = (tree: TreeNode): Node => {
     const range = { start: tree.offset, end: tree.offset + tree.length };

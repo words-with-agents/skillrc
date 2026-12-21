@@ -6,11 +6,22 @@
 //
 // A table written inline (`mcp_servers = { x = { … } }`, `mcp_servers.x = { … }`) or with dotted
 // keys (`mcp_servers.x.command = "…"`) has no block of its own to replace, so it is refused.
-import { parse, stringify, TomlError } from "smol-toml";
+import { createRequire } from "node:module";
+import type * as SmolToml from "smol-toml";
 import { sameValue } from "./entries.ts";
 import { errorMessage } from "./errors.ts";
 import { dict, isRecord } from "./fs.ts";
 import type { Places } from "fleethosts/places";
+
+const require = createRequire(import.meta.url);
+let tomlModule: typeof SmolToml | undefined;
+function loadToml(): typeof SmolToml {
+  if (!tomlModule) {
+    // SAFETY: "smol-toml" is a direct runtime dependency whose exports match its package types.
+    tomlModule = require("smol-toml") as typeof SmolToml;
+  }
+  return tomlModule;
+}
 
 /** One statement of a TOML document: a whole number of lines, ending with its line break. */
 interface Statement {
@@ -70,7 +81,7 @@ function* statements(text: string): Generator<Statement> {
       spaces();
       if (text[i] === '"' || text[i] === "'") {
         // SAFETY: a quoted TOML string parses to a string.
-        parts.push(parse(`k = ${quoted()}`).k as string);
+        parts.push(loadToml().parse(`k = ${quoted()}`).k as string);
       } else {
         bareKey.lastIndex = i;
         const bare = bareKey.exec(text)?.[0];
@@ -138,6 +149,7 @@ const tomlKey = (part: string) => (/^[A-Za-z0-9_-]+$/.test(part) ? part : JSON.s
  * excerpt of the file can hold a secret, and sync's report can go to a hub.
  */
 export function read(text: string): Record<string, unknown> {
+  const { parse, TomlError } = loadToml();
   let doc;
   try {
     doc = parse(text, { integersAsBigInt: "asNeeded" });
@@ -248,7 +260,8 @@ export function setTomlTable(
   const body =
     value === undefined
       ? ""
-      : stringify(dict([[table, dict([[name, value]])]]))
+      : loadToml()
+          .stringify(dict([[table, dict([[name, value]])]]))
           .replace(/\n+$/, "\n")
           .split("\n")
           .join(eol);
@@ -321,7 +334,9 @@ export function manageTomlString(
   const doc = parsed ?? read(text);
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = text.slice(bom.length);
-  const line = stringify({ [key]: value }).trimEnd();
+  const line = loadToml()
+    .stringify({ [key]: value })
+    .trimEnd();
   const assignment = line + (body.includes("\r\n") ? "\r\n" : "\n");
   const current = Object.hasOwn(doc, key) ? doc[key] : undefined;
   if (current === undefined) {
