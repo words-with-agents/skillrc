@@ -115,9 +115,8 @@ it("exports all public API types cleanly for consumer declaration emit", () => {
       }),
     );
 
-    execFileSync(join(packageDir, "node_modules/.bin/tsc"), ["-p", join(dir, "tsconfig.json")], {
-      stdio: "pipe",
-    });
+    const tsc = join(packageDir, "node_modules/typescript/bin/tsc");
+    execFileSync(process.execPath, [tsc, "-p", join(dir, "tsconfig.json")]);
     const emitted = readFileSync(join(dir, "out/index.d.ts"), "utf8");
     expect(emitted).not.toMatch(/\/dist\/(?:io|definitions|sync)\//);
   } finally {
