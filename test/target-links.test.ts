@@ -1,7 +1,13 @@
-import { linkSync, symlinkSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, linkSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
-import { linkTarget, linkTargetDir, readTargetManifest } from "../src/io/linker.ts";
+import {
+  createLinkTargetCache,
+  linkTarget,
+  linkTargetDir,
+  readTargetManifest,
+} from "../src/io/linker.ts";
+import { dirSnapshot } from "../src/io/fs.ts";
 import { places, scratch } from "./places.ts";
 
 it("leaves a hand-made link at the new spelling when the recorded link is gone", () => {
@@ -55,4 +61,26 @@ it("carries case and Unicode renames past unrelated additions and exact matches"
   expect(report.removed).toEqual(["remove"]);
   expect(report.errors).toEqual([]);
   expect(Object.keys(readTargetManifest(places(), dir).links).sort()).toEqual(names.sort());
+});
+
+it("preserves edits saved after a copy snapshot when the source changes", () => {
+  const p = places();
+  const dir = join(scratch(), "agent");
+  const target = scratch();
+  const links = [{ name: "alpha", target, source: "test" }];
+  const source = join(target, "SKILL.md");
+  writeFileSync(source, "original");
+  linkTargetDir(p, dir, links, { copy: true });
+  const path = join(dir, "alpha");
+  const cache = createLinkTargetCache(new Map([[path, dirSnapshot(p, path)]]));
+  const local = join(path, "SKILL.md");
+  writeFileSync(local, "local");
+  writeFileSync(source, "upstream");
+
+  for (const dryRun of [false, true]) {
+    const report = linkTargetDir(p, dir, links, { copy: true, cache, dryRun });
+    expect(readFileSync(local, "utf8")).toBe("local");
+    expect(report.replaced).toEqual([]);
+    expect(report.warnings).toEqual([expect.stringContaining("local edits")]);
+  }
 });

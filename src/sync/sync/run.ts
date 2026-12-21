@@ -2,7 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as yieldToWatchdog } from "node:timers/promises";
 import { type Places, placePaths } from "fleethosts/places";
-import { type DesiredLink, errorText, nameKey, type TargetReport } from "../../io/index.ts";
+import {
+  type DesiredLink,
+  errorText,
+  nameKey,
+  type TargetReport,
+  type TreeSnapshot,
+} from "../../io/index.ts";
 import { adoptFileCopyEdits } from "../files.ts";
 import {
   type AgentTarget,
@@ -85,6 +91,8 @@ export interface Run extends Session {
   retainedRemovals: Set<DesiredLink>;
   shadowed: Report["shadowed"];
   targetReports: TargetReport[];
+  /** Unchanged target copy snapshots captured by `adoptEdits`, reused by `linkSkills`. */
+  copySnapshots?: Map<string, TreeSnapshot>;
 }
 
 /** Skills linked last time, by source: what a source that fails, or can't be read, keeps. */
@@ -96,6 +104,7 @@ function lastLinked(state: State, id: string) {
 
 /** Moves the edits made in skill and file copies into their sources. Returns whether any is pending. */
 export function adoptEdits(run: Run): boolean {
+  const copySnapshots = run.options.initBackups ? undefined : new Map<string, TreeSnapshot>();
   // Before the sources look for local edits, so they find the ones made in a copy.
   const adoptedSkillEdits = adoptCopyEdits(
     run.places,
@@ -103,7 +112,9 @@ export function adoptEdits(run: Run): boolean {
     run.dryRun,
     run.adoptionErrors,
     run.previewLimitations,
+    copySnapshots,
   );
+  run.copySnapshots = copySnapshots;
   const adoptedFileEdits = adoptFileCopyEdits(run.state, run.dryRun);
   run.warnings.push(...adoptedSkillEdits, ...adoptedFileEdits);
   if (run.dryRun) run.previewLimitations.push(...adoptedFileEdits);

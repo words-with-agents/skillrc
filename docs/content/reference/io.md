@@ -231,11 +231,12 @@ function decideEntry(state: {
 }): EntryDecision;
 function hashValue(value: unknown): string;
 function sameValue(a: unknown, b: unknown): boolean;
+function createLinkTargetCache(copies?: Map<string, TreeSnapshot>): LinkTargetCache;
 function linkTargetDir(
   places: Places,
   dir: string,
   desired: readonly DesiredLink[],
-  options?: { copy?: boolean; dryRun?: boolean },
+  options?: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache },
 ): TargetReport;
 function readTargetManifest(places: Places, dir: string, warnings?: string[]): { version: 1; links: Record<string, unknown> };
 function recordFile(places: Pick<Places, "program">): string;
@@ -255,6 +256,7 @@ function removeLink(path: string): void;
 | Export | Behaviour |
 | --- | --- |
 | `decideEntry` / `hashValue` / `sameValue` | Returns one of ten entry actions; canonical key-sorted JSON sha256 and equality |
+| `createLinkTargetCache` | Share one cache across target directories in a single sync. Optionally seed it with unchanged copies keyed by path. Discard it when sources or copies change or the sync ends. |
 | `linkTargetDir` / `readTargetManifest` / `recordFile` | Reconciles owned links in `dir`; reads `.<program>-manifest.json` (corrupt reads empty with warning); returns manifest filename |
 | `makeLink` / `linkTarget` / `removeLink` | Creates symlink, junction or copy; resolves target; unlinks without touching target |
 
@@ -263,6 +265,7 @@ function removeLink(path: string): void;
 | Signature | Behaviour |
 | --- | --- |
 | `fileStamp(path, { racyMs = 20 }?)` | `{ stamp, settled }` without following symlinks (`stamp: "missing"` if absent); cache only when `settled` |
+| `dirSnapshot(places, dir)` | Returns a `TreeSnapshot` with `hashes` and sorted `executables` in one walk |
 | `hashDir(places, dir)` / `changedFiles(before, after)` | Synchronous sha256 map (`/`-separated; links hash `"link:<target>"`); sorted differing paths |
 | `readJson(path)` / `writeJson(path, value)` | Parsed JSON or `undefined` (throws `JsonFileError` on bad JSON); atomic 2-space JSON write creating folders |
 | `expandPath(path, base = process.cwd())` / `tildify(path)` | Expands `~` and relative paths; replaces home prefix with `~` |

@@ -166,6 +166,38 @@ export function executables(places: Places, dir: string): string[] {
     .sort();
 }
 
+/** Content hashes and executable paths of a directory tree, gathered in one walk. */
+export interface TreeSnapshot {
+  hashes: Hashes;
+  executables: string[];
+}
+
+/** Single-pass `hashDir` + `executables` for a directory tree. */
+export function dirSnapshot(places: Places, dir: string): TreeSnapshot {
+  const hashes = dict<string>();
+  const execs: string[] = [];
+  const checkExec = process.platform !== "win32";
+  const excluded = mergeWorkspaces(places, dir);
+  const walk = (current: string, prefix: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory() && excluded(path)) continue;
+      const key = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path, key);
+      else if (entry.isSymbolicLink()) hashes[key] = sha256(`link:${readlinkSync(path)}`);
+      else if (entry.isFile()) {
+        hashes[key] = sha256(readFileSync(path));
+        if (checkExec) {
+          const stat = lstat(path);
+          if (stat?.isFile() === true && runnable(stat)) execs.push(key);
+        }
+      }
+    }
+  };
+  if (existsSync(dir)) walk(dir, "");
+  return { hashes: sorted(hashes), executables: execs.sort() };
+}
+
 /** Files executable in one list and not the other. */
 export function changedModes(before: string[], after: string[]): string[] {
   const changed = new Set(before);
@@ -274,6 +306,7 @@ interface ResolvedEntry {
   rel: string;
   real: string;
   dir: boolean;
+  mode: number;
 }
 
 /** Every real folder under `root`, links not followed, within the budget. */
@@ -316,15 +349,19 @@ function resolvedTree(
   const budget = skillBudget();
   const root = realpathSync(dir);
   const excluded = mergeWorkspaces(places, root);
-  const reached = ownFolders(root, skillBudget(), excluded);
+  // Only needed to detect symlinks pointing to folders already owned by this tree.
+  let reached: Set<string> | undefined;
   const walk = (real: string, rel: string, open: readonly string[]) => {
-    for (const name of readdirSync(real)) {
+    for (const dirent of readdirSync(real, { withFileTypes: true })) {
+      const name = dirent.name;
       const path = join(real, name);
       const childRel = rel ? `${rel}/${name}` : name;
       budget.depth(childRel);
       let target = path;
-      let stat = lstatSync(path);
-      const linked = stat.isSymbolicLink();
+      const linked = dirent.isSymbolicLink();
+      let isDir = dirent.isDirectory();
+      let isFile = dirent.isFile();
+      let stat: Stats | undefined;
       if (linked) {
         try {
           target = realpathSync(path);
@@ -337,30 +374,52 @@ function resolvedTree(
           dropped.push({ path: childRel, reason: "outside" });
           continue;
         }
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+      } else if (!isDir && !isFile) {
+        stat = lstatSync(path);
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
       }
-      if (stat.isDirectory()) {
+      if (isDir) {
         if (excluded(target)) continue;
         if (open.some((folder) => inside(target, folder))) {
           dropped.push({ path: childRel, reason: "loop" });
           continue;
         }
         if (linked) {
+          reached ??= ownFolders(root, skillBudget(), excluded);
           if (reached.has(target)) {
             dropped.push({ path: childRel, reason: "again" });
             continue;
           }
           reached.add(target);
         }
-        entries.push({ rel: childRel, real: target, dir: true });
+        entries.push({ rel: childRel, real: target, dir: true, mode: 0 });
         walk(target, childRel, [...open, target]);
-      } else if (stat.isFile()) {
+      } else if (isFile) {
+        stat ??= lstatSync(target);
         budget.file(stat.size);
-        entries.push({ rel: childRel, real: target, dir: false });
+        entries.push({ rel: childRel, real: target, dir: false, mode: stat.mode });
       }
     }
   };
   walk(root, "", [root]);
   return entries;
+}
+
+/** Single-pass `resolvedHashes` + `resolvedExecutables` for a skill source tree. */
+export function resolvedSnapshot(places: Places, dir: string, within?: string): TreeSnapshot {
+  const hashes = dict<string>();
+  const execs: string[] = [];
+  if (!existsSync(dir)) return { hashes, executables: execs };
+  const checkExec = process.platform !== "win32";
+  for (const entry of resolvedTree(places, dir, within, [])) {
+    if (entry.dir) continue;
+    hashes[entry.rel] = sha256(readFileSync(entry.real));
+    if (checkExec && (entry.mode & 0o111) !== 0) execs.push(entry.rel);
+  }
+  return { hashes: sorted(hashes), executables: execs.sort() };
 }
 
 /**
@@ -375,24 +434,24 @@ export function resolvedHashes(places: Places, dir: string, within?: string): Ha
   return sorted(hashes);
 }
 
-/** `executables` of the copy `copyResolved(dir, within)` makes, without making it. */
-export function resolvedExecutables(places: Places, dir: string, within?: string): string[] {
-  if (process.platform === "win32" || !existsSync(dir)) return [];
-  return resolvedTree(places, dir, within, [])
-    .filter((entry) => !entry.dir && runnable(statSync(entry.real)))
-    .map((entry) => entry.rel)
-    .sort();
-}
+const ownHash = (hashes: Hashes, file: string) =>
+  Object.hasOwn(hashes, file) ? hashes[file] : undefined;
 
 /** Files whose hash differs between two trees, including added and removed ones. */
 export function changedFiles(before: Hashes, after: Hashes): string[] {
   const files = new Set([...Object.keys(before), ...Object.keys(after)]);
-  const hash = (hashes: Hashes, file: string) =>
-    Object.hasOwn(hashes, file) ? hashes[file] : undefined;
-  return [...files].filter((file) => hash(before, file) !== hash(after, file)).sort();
+  return [...files].filter((file) => ownHash(before, file) !== ownHash(after, file)).sort();
 }
 
-export const sameTree = (a: Hashes, b: Hashes) => changedFiles(a, b).length === 0;
+export function sameTree(a: Hashes, b: Hashes): boolean {
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (ownHash(a, key) !== ownHash(b, key)) return false;
+  }
+  return true;
+}
 
 /** Files copied by this process, for tests that count them. */
 let copied = 0;

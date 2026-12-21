@@ -27,6 +27,7 @@ export {
   copyResolved,
   countCopies,
   dict,
+  dirSnapshot,
   executables,
   fileStamp,
   hashDir,
@@ -65,6 +66,7 @@ export {
   skillBudget,
   SkillTooLargeError,
   tempOwner,
+  type TreeSnapshot,
   withoutBom,
   writeJson,
 } from "./fs.ts";
@@ -94,7 +96,9 @@ export { expandPath, tildify, xdgDir } from "./home.ts";
 export { editJsonText } from "./jsonedit.ts";
 export { sameJson } from "./jsontext.ts";
 export {
+  createLinkTargetCache,
   type DesiredLink,
+  type LinkTargetCache,
   linkTarget,
   linkTargetDir,
   makeLink,
