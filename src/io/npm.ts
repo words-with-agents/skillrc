@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { errorMessage } from "./errors.ts";
-import { isRecord } from "./fs.ts";
+import { isErrno, isRecord } from "./fs.ts";
 import { envName, type Places } from "fleethosts/places";
 import { extractStripped, gunzipCapped, readTgz } from "./tar.ts";
 
@@ -324,10 +324,21 @@ export async function fetchNpm(
   } catch (error) {
     throw new Error(`npm ${name}@${version}: ${errorMessage(error)}`);
   }
-  const temp = `${dir}.${process.pid}.tmp`;
-  rmSync(temp, { recursive: true, force: true });
-  mkdirSync(temp, { recursive: true });
-  extractStripped(files, temp);
-  renameSync(temp, dir);
+  mkdirSync(registryCache, { recursive: true });
+  const temp = mkdtempSync(`${dir}.${process.pid}.`);
+  try {
+    extractStripped(files, temp);
+    try {
+      renameSync(temp, dir);
+    } catch (error) {
+      if (!(
+        (isErrno(error, "EEXIST") || isErrno(error, "ENOTEMPTY") || isErrno(error, "EPERM")) &&
+        existsSync(dir)
+      ))
+        throw error;
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
   return { dir, version, packageKey };
 }
