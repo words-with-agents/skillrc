@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "tar";
@@ -70,4 +70,30 @@ it.each([406, 404])("retries a packument HTTP %i with plain JSON", async (status
     "application/json",
   ]);
   expect(readFileSync(join(pkg.dir, "value.txt"), "utf8")).toBe("package");
+});
+
+it("handles concurrent fetchNpm calls for the same package version without ENOTEMPTY or stray temp dirs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fleetrc-npm-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const cache = join(root, "cache");
+  const base = "https://registry.example";
+  const server = registry(root, base, "concurrent");
+  const release = Promise.withResolvers<void>();
+  let downloads = 0;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const response = await server.fetch(input, init);
+    if (input === `${base}/package.tgz`) {
+      if (++downloads === 2) release.resolve();
+      await release.promise;
+    }
+    return response;
+  };
+  const [first, second] = await Promise.all([
+    fetchNpm(places(), "pkg@1.0.0", base, cache, { fetch }),
+    fetchNpm(places(), "pkg@1.0.0", base, cache, { fetch }),
+  ]);
+  expect(first).toEqual(second);
+  expect(readFileSync(join(first.dir, "value.txt"), "utf8")).toBe("concurrent");
+  const registryDir = join(cache, createHash("sha256").update(base).digest("hex"));
+  expect(readdirSync(registryDir)).toEqual(["pkg@1.0.0"]);
 });
