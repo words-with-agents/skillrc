@@ -353,12 +353,14 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
   if (current.isDirectory() && record?.kind === "copy") {
     const cachedCopy = previewPath === undefined ? linking.cache?.copies?.get(path) : undefined;
     const nowSnap = cachedCopy ?? dirSnapshot(places, path);
-    if (record.hashes && !sameTree(nowSnap.hashes, record.hashes)) {
+    const hasLocalEdits = (hashes: Hashes) => {
+      if (!record.hashes || sameTree(hashes, record.hashes)) return false;
       report.warnings.push(
         `${tildify(path)} is a copy with local edits, and ${link.name} changed too since it was copied, so it is not refreshed and other agents show ${link.name} without these edits; copy them into ${tildify(link.target)} and delete this copy to make the agents agree`,
       );
-      return;
-    }
+      return true;
+    };
+    if (hasLocalEdits(nowSnap.hashes)) return;
     const sourceKey = `${link.target}\0${link.root ?? ""}`;
     let freshSnap = linking.cache?.sources.get(sourceKey);
     if (!freshSnap) {
@@ -371,8 +373,11 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
       !samePath(record.target, link.target) ||
       record.root !== link.root ||
       changedModes(nowSnap.executables, freshSnap.executables).length > 0
-    )
+    ) {
+      // A user may have saved edits while the sync fetched sources.
+      if (cachedCopy && hasLocalEdits(hashDir(places, path))) return;
       writeLink(linking, link.name, link, true);
+    }
     return;
   }
   report.foreign.push(link.name);
