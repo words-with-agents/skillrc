@@ -107,7 +107,7 @@ export function tarFileSizes(places: Places, tar: Uint8Array): { name: string; s
   return files;
 }
 
-interface TarFile {
+export interface TarFile {
   bytes: Uint8Array;
   execute: number;
 }

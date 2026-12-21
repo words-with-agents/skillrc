@@ -92,7 +92,7 @@ export interface FileLink {
 }
 
 /** What the last sync found upstream of a fork (the manifest's `forks`). */
-interface ForkState {
+export interface ForkState {
   /** The fork's `base` when it was checked; none when the manifest gives none. */
   base?: string;
   /** The upstream commit checked. */
@@ -144,13 +144,13 @@ export interface OwnedEntry extends EntryRecord {
   sources?: string[];
 }
 
-interface SkillChanges {
+export interface SkillChanges {
   all?: string;
   skills: Record<string, string>;
 }
 
 /** A merge that left conflicts in a skill's copy in use, as git leaves them in a working tree. */
-interface MergeConflict {
+export interface MergeConflict {
   /** The copy agents use, which holds the markers. */
   dir: string;
   /** Files with conflicts, `/`-separated, relative to `dir`. */

@@ -35,4 +35,9 @@ export {
   templateText,
   wholeReference,
 } from "./mcp.ts";
-export { codexModelWith, type CodexModelDefaults } from "./codex.ts";
+export {
+  type CatalogModel,
+  type CatalogOverrides,
+  codexModelWith,
+  type CodexModelDefaults,
+} from "./codex.ts";
