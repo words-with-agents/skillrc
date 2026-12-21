@@ -5,6 +5,7 @@ import {
   changedFiles,
   type DesiredLink,
   dict,
+  dirSnapshot,
   errorText,
   hashDir,
   inside,
@@ -16,6 +17,7 @@ import {
   readTargetManifest,
   resolvedHashes,
   sameTree,
+  type TreeSnapshot,
   UserError,
   writeJson,
   tildify,
@@ -116,6 +118,7 @@ export function adoptCopyEdits(
   dryRun: boolean,
   errors: string[],
   previewLimitations: string[],
+  unchangedSnapshots?: Map<string, TreeSnapshot>,
 ): string[] {
   const said: string[] = [];
   for (const dir of dirs) {
@@ -128,9 +131,13 @@ export function adoptCopyEdits(
         const copy = join(dir, name);
         try {
           if (!lstat(copy)?.isDirectory() || !lstat(record.target)?.isDirectory()) continue;
-          const now = hashDir(places, copy);
+          const snap = dirSnapshot(places, copy);
+          const now = snap.hashes;
+          if (sameTree(record.hashes, now)) {
+            unchangedSnapshots?.set(copy, snap);
+            continue;
+          }
           const files = changedFiles(record.hashes, now);
-          if (files.length === 0) continue;
           if (!sameTree(resolvedHashes(places, record.target, record.root), record.hashes))
             continue;
           // A link moves as the file it points to, and a linked SKILL.md in place stays a link.

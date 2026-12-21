@@ -16,11 +16,13 @@ import { basename, dirname, join, parse, resolve } from "node:path";
 import { resolveSource } from "skills";
 import type { Places } from "fleethosts/places";
 import {
+  createLinkTargetCache,
   type DesiredLink,
   errorText,
   type Hashes,
   hashDir,
   isErrno,
+  type LinkTargetCache,
   linkTarget,
   linkTargetDir,
   lstat,
@@ -318,9 +320,18 @@ function inspectPreview(run: Run, desired: DesiredLink[], pendingCopyEdits: bool
 }
 
 /** One folder that can't be written must not stop the others. */
-function linkInto(run: Run, dir: string, links: DesiredLink[]): TargetReport {
+function linkInto(
+  run: Run,
+  dir: string,
+  links: DesiredLink[],
+  cache: LinkTargetCache,
+): TargetReport {
   try {
-    return linkTargetDir(run.places, dir, links, { copy: run.options.copy, dryRun: run.dryRun });
+    return linkTargetDir(run.places, dir, links, {
+      copy: run.options.copy,
+      dryRun: run.dryRun,
+      cache,
+    });
   } catch (error) {
     return {
       dir,
@@ -345,7 +356,8 @@ export async function linkSkills(run: Run, pendingCopyEdits: boolean): Promise<s
   const desired = [...run.winners.values()];
   inspectPreview(run, desired, pendingCopyEdits);
   run.doing = "linking skills into agent folders";
-  run.targetReports = run.targets.map((target) => linkInto(run, target.dir, desired));
+  const cache = createLinkTargetCache(run.copySnapshots);
+  run.targetReports = run.targets.map((target) => linkInto(run, target.dir, desired, cache));
   const publishedAt = new Date().toISOString();
   await pruneFormerTargets(run);
   return publishedAt;

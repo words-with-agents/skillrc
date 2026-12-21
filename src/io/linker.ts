@@ -16,10 +16,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
   changedModes,
   copyResolved,
+  dirSnapshot,
   type DroppedLink,
   type Hashes,
   dict,
-  executables,
   hashDir,
   isErrno,
   isRecord,
@@ -28,10 +28,10 @@ import {
   readJson,
   recoverRenames,
   renameFolder,
-  resolvedExecutables,
-  resolvedHashes,
+  resolvedSnapshot,
   samePath,
   sameTree,
+  type TreeSnapshot,
   writeJson,
 } from "./fs.ts";
 import { nameKey, segmentProblem } from "./names.ts";
@@ -188,6 +188,17 @@ const DROPPED = {
   again: "to a folder the copy holds already",
 } as const;
 
+/** Per-sync cache of resolved source trees and unchanged target copies shared across target dirs. */
+export interface LinkTargetCache {
+  sources: Map<string, TreeSnapshot>;
+  copies?: Map<string, TreeSnapshot>;
+}
+
+/** Creates a fresh per-sync snapshot cache for `linkTargetDir`. */
+export function createLinkTargetCache(copies?: Map<string, TreeSnapshot>): LinkTargetCache {
+  return { sources: new Map(), ...(copies ? { copies } : {}) };
+}
+
 /** What linking one folder reads and records as it goes. */
 interface Linking {
   places: Places;
@@ -198,6 +209,7 @@ interface Linking {
   manifest: TargetManifest;
   /** The skills to link, by name, without those whose name no folder can have. */
   wanted: Map<string, DesiredLink>;
+  cache?: LinkTargetCache;
 }
 
 const failed = ({ report, dir }: Linking, name: string, error: unknown) =>
@@ -339,21 +351,26 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
     return;
   }
   if (current.isDirectory() && record?.kind === "copy") {
-    const now = hashDir(places, path);
-    if (record.hashes && !sameTree(now, record.hashes)) {
+    const cachedCopy = previewPath === undefined ? linking.cache?.copies?.get(path) : undefined;
+    const nowSnap = cachedCopy ?? dirSnapshot(places, path);
+    if (record.hashes && !sameTree(nowSnap.hashes, record.hashes)) {
       report.warnings.push(
         `${tildify(path)} is a copy with local edits, and ${link.name} changed too since it was copied, so it is not refreshed and other agents show ${link.name} without these edits; copy them into ${tildify(link.target)} and delete this copy to make the agents agree`,
       );
       return;
     }
-    const fresh = resolvedHashes(places, link.target, link.root);
+    const sourceKey = `${link.target}\0${link.root ?? ""}`;
+    let freshSnap = linking.cache?.sources.get(sourceKey);
+    if (!freshSnap) {
+      freshSnap = resolvedSnapshot(places, link.target, link.root);
+      linking.cache?.sources.set(sourceKey, freshSnap);
+    }
     if (
       !copy ||
-      !sameTree(now, fresh) ||
+      !sameTree(nowSnap.hashes, freshSnap.hashes) ||
       !samePath(record.target, link.target) ||
       record.root !== link.root ||
-      changedModes(executables(places, path), resolvedExecutables(places, link.target, link.root))
-        .length > 0
+      changedModes(nowSnap.executables, freshSnap.executables).length > 0
     )
       writeLink(linking, link.name, link, true);
     return;
@@ -404,7 +421,11 @@ export function linkTargetDir(
   places: Places,
   dir: string,
   desired: readonly DesiredLink[],
-  { copy = false, dryRun = false }: { copy?: boolean; dryRun?: boolean } = {},
+  {
+    copy = false,
+    dryRun = false,
+    cache,
+  }: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache } = {},
 ): TargetReport {
   const report: TargetReport = {
     dir,
@@ -429,7 +450,7 @@ export function linkTargetDir(
     if (problem) report.warnings.push(`skipped the skill "${link.name}": its name ${problem}`);
     else wanted.set(link.name, link);
   }
-  const linking: Linking = { places, dir, copy, dryRun, report, manifest, wanted };
+  const linking: Linking = { places, dir, copy, dryRun, report, manifest, wanted, cache };
   const previewPaths = renameRecorded(linking);
   for (const link of wanted.values()) {
     try {
