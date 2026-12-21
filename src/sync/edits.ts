@@ -36,6 +36,7 @@ export {
   conflictLines,
   confine,
   forkLines,
+  type MergeResult,
   personalSkillsDir,
   personalSource,
   unresolvedFiles,
@@ -254,7 +255,7 @@ export async function mergeSkill(
 }
 
 /** What `fork` did, or would do in a dry run. */
-interface Forked {
+export interface Forked {
   name: string;
   /** The copy the program kept, which moves into the personal source. */
   from: string;

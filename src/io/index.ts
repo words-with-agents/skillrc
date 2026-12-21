@@ -2,8 +2,12 @@
 // one registry owns every child process. `Places` is re-exported because every function here takes one.
 export type { Places } from "fleethosts/places";
 export {
+  type ConfigEditOptions,
+  type ConfigEditResult,
+  type ConfigFormat,
   editConfigFile,
   type KeyEdit,
+  type KeyPath,
   lockFile,
   readConfigFile,
   readText,
@@ -14,6 +18,7 @@ export {
   decideEntry,
   type EntryDecision,
   type EntryRecord,
+  type EntryState,
   hashValue,
   sameValue,
 } from "./entries.ts";
@@ -28,6 +33,7 @@ export {
   countCopies,
   dict,
   dirSnapshot,
+  type DroppedLink,
   executables,
   fileStamp,
   hashDir,
@@ -73,6 +79,7 @@ export {
 export {
   type CachedClone,
   cloneKey,
+  type Collision,
   collisions,
   fetchClone,
   gitUrl,
@@ -98,6 +105,8 @@ export { sameJson } from "./jsontext.ts";
 export {
   createLinkTargetCache,
   type DesiredLink,
+  type LinkKind,
+  type LinkRecord,
   type LinkTargetCache,
   linkTarget,
   linkTargetDir,
@@ -105,12 +114,15 @@ export {
   readTargetManifest,
   recordFile,
   removeLink,
+  type TargetManifest,
   type TargetReport,
 } from "./linker.ts";
 export {
   create,
   LOCK_MAX_AGE_MS,
   LockHeldError,
+  type LockHolder,
+  type LockOptions,
   lockText,
   readLock,
   syncRunning,
@@ -133,5 +145,11 @@ export {
   registryUrl,
   urlOrigin,
 } from "./npm.ts";
-export { readTarFiles, tarFileSizes, zipEntries } from "./tar.ts";
-export { manageTomlString, read as readToml, readTomlTable, setTomlTable } from "./tomledit.ts";
+export { readTarFiles, type TarFile, tarFileSizes, zipEntries } from "./tar.ts";
+export {
+  manageTomlString,
+  read as readToml,
+  readTomlTable,
+  setTomlTable,
+  type TomlTableResult,
+} from "./tomledit.ts";

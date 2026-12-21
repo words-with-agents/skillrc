@@ -6,7 +6,7 @@ export interface CodexModelDefaults {
   toolOutput?: number;
 }
 
-interface CatalogOverrides {
+export interface CatalogOverrides {
   context_window?: number | null;
   max_context_window?: number | null;
   auto_compact_token_limit?: number | null;
@@ -15,7 +15,7 @@ interface CatalogOverrides {
   truncation_policy?: { mode: string; limit: number };
 }
 
-interface CatalogModel extends CatalogOverrides {
+export interface CatalogModel extends CatalogOverrides {
   supported_reasoning_levels?: readonly { effort: string }[];
   support_verbosity?: boolean;
 }

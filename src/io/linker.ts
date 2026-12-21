@@ -42,9 +42,9 @@ import type { Places } from "fleethosts/places";
 /** The record of the links a program made in a folder: `.<program>-manifest.json`. */
 export const recordFile = (places: Pick<Places, "program">) => `.${places.program}-manifest.json`;
 
-type LinkKind = "symlink" | "junction" | "copy";
+export type LinkKind = "symlink" | "junction" | "copy";
 
-interface LinkRecord {
+export interface LinkRecord {
   target: string;
   kind: LinkKind;
   source: string;

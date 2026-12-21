@@ -11,7 +11,14 @@ import { filesAt } from "./sources/apply.ts";
 import { inPlaceFiles } from "./sources/items.ts";
 
 export { cloneAt, confirmCloneSkills } from "./sources/clone.ts";
-export { failedResult, select, type SourceResult } from "./sources/discover.ts";
+export {
+  failedResult,
+  type Found,
+  select,
+  type SkillEntry,
+  type SourceResult,
+  type SourceStatus,
+} from "./sources/discover.ts";
 export { pendingGitBase, pendingNpmRevision } from "./sources/fetch.ts";
 export { prefetchGitSources } from "./sources/git.ts";
 export { storePaths } from "./sources/store.ts";
