@@ -21,8 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
-// By the package name; see jsonedit.ts.
-import { applyEdits, type Edit, type Node, type ParseError, parseTree } from "jsonc-parser";
+import type { Edit, Node, ParseError } from "jsonc-parser";
 import { sameValue } from "./entries.ts";
 import { errorMessage } from "./errors.ts";
 import { dict, isErrno, isRecord, lstat, withoutBom } from "./fs.ts";
@@ -34,6 +33,7 @@ import {
   type Layout,
   layoutOf,
   lineStart,
+  loadJsonc,
   memberParts,
   startsLine,
 } from "./jsontext.ts";
@@ -71,7 +71,7 @@ function treeOf(text: string, format: ConfigFormat): Node {
   const errors: ParseError[] = [];
   let root: Node | undefined;
   try {
-    root = parseTree(text, errors, {
+    root = loadJsonc().parseTree(text, errors, {
       disallowComments: format === "json",
       allowTrailingComma: format === "jsonc",
       allowEmptyContent: false,
@@ -334,6 +334,7 @@ function editListItem(
   if (list.type !== "array") throw new ConfigEditError(`${where} is not a list`);
   const items = list.children ?? [];
   const at = items[index];
+  const { applyEdits } = loadJsonc();
   if (value === undefined) return at ? applyEdits(text, removeMember(place, list, at)) : text;
   if (at && insert) return applyEdits(text, [insertBefore(place, list, index, at, value)]);
   if (at) {
@@ -365,13 +366,17 @@ function editOnce(
       if (index !== undefined && index !== 0)
         throw new ConfigEditError(`${where} has no item ${index}`);
       const inner = index === undefined ? value : [value];
-      return applyEdits(text, insertMember(place, object, key, nest(path.slice(i + 1), inner)));
+      return loadJsonc().applyEdits(
+        text,
+        insertMember(place, object, key, nest(path.slice(i + 1), inner)),
+      );
     }
     const [, node] = memberParts(member);
     const last = i === path.length - 1;
     if (last && index !== undefined)
       return editListItem(place, node, where, { index, value, insert });
     if (last) {
+      const { applyEdits } = loadJsonc();
       if (value === undefined) return applyEdits(text, removeMember(place, object, member));
       const content = block(value, indentAt(text, node.offset), place);
       return applyEdits(text, [{ offset: node.offset, length: node.length, content }]);

@@ -1,8 +1,27 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { gunzipSync } from "node:zlib";
-import { Parser, type ReadEntry } from "tar";
+import type { Parser, ReadEntry } from "tar";
 import type { Places } from "fleethosts/places";
+
+const require = createRequire(import.meta.url);
+let tarModule: { Parser: typeof Parser; consumeHeader: symbol | undefined } | undefined;
+
+function loadTar() {
+  if (!tarModule) {
+    // SAFETY: "tar" is a direct runtime dependency whose CommonJS/ESM exports match its package types.
+    const mod = require("tar") as typeof import("tar");
+    tarModule = {
+      Parser: mod.Parser,
+      consumeHeader: Object.getOwnPropertySymbols(mod.Parser.prototype).find(
+        (symbol) => symbol.description === "consumeHeader",
+      ),
+    };
+  }
+  return tarModule;
+}
+
+const zlib = () => process.getBuiltinModule("node:zlib");
 
 /** A relative `/`-separated path that stays inside the folder it is extracted to, or undefined. */
 function safeRelativePath(raw: string): string | undefined {
@@ -26,7 +45,7 @@ const ENTRY_LIMIT = 50_000;
 /** Unpacks a gzip stream, refusing one that unpacks to more than the limit. */
 export function gunzipCapped(places: Places, gz: Uint8Array): Buffer {
   try {
-    return gunzipSync(gz, { maxOutputLength: UNPACKED_LIMIT });
+    return zlib().gunzipSync(gz, { maxOutputLength: UNPACKED_LIMIT });
   } catch (error) {
     if (error instanceof RangeError)
       throw new Error(
@@ -42,10 +61,6 @@ const FILE_TYPES = new Set(["File", "OldFile", "ContiguousFile"]);
 const tooMany = (places: Places) =>
   new Error(`the archive has more than ${ENTRY_LIMIT} entries, over ${places.program}'s limit`);
 
-/** Parser events omit empty metadata, so count at the header boundary instead. */
-const CONSUME_HEADER = Object.getOwnPropertySymbols(Parser.prototype).find(
-  (symbol) => symbol.description === "consumeHeader",
-);
 const END_BLOCK = Buffer.alloc(512);
 
 /**
@@ -57,15 +72,16 @@ const END_BLOCK = Buffer.alloc(512);
 function readTar(places: Places, tar: Uint8Array, onEntry: (entry: ReadEntry) => void) {
   // node-tar unpacks a gzip it is given, which here would be a second one, past the unpack limit.
   if (tar[0] === 0x1f && tar[1] === 0x8b) throw new Error("the archive is gzipped twice");
-  if (!CONSUME_HEADER)
+  const { Parser: TarParser, consumeHeader } = loadTar();
+  if (!consumeHeader)
     throw new Error("cannot enforce the tar header limit with this version of node-tar");
   let failed: Error | undefined;
-  const parser = new Parser({ strict: true, zstd: false, onReadEntry: onEntry });
-  const consume = Reflect.get(parser, CONSUME_HEADER);
+  const parser = new TarParser({ strict: true, zstd: false, onReadEntry: onEntry });
+  const consume = Reflect.get(parser, consumeHeader);
   if (typeof consume !== "function")
     throw new Error("cannot enforce the tar header limit with this version of node-tar");
   let headers = 0;
-  Object.defineProperty(parser, CONSUME_HEADER, {
+  Object.defineProperty(parser, consumeHeader, {
     value(this: Parser, chunk: Buffer, offset: number) {
       if (!END_BLOCK.equals(chunk.subarray(offset, offset + 512)) && ++headers > ENTRY_LIMIT)
         throw tooMany(places);
