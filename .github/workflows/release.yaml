@@ -53,7 +53,8 @@ jobs:
           title: "chore(release): v{version}"
           prerelease: ${{ inputs.prerelease }}
 
-  # Verify the exact tag once, including recovery dispatches.
+  # Verify the exact tag once, including recovery dispatches. On Ubuntu and Windows only: macOS
+  # runs on the push to main, and the publish does not wait for it.
   verify-release:
     if: >-
       !github.event.repository.fork
