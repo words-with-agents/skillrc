@@ -18,7 +18,7 @@ A library that writes coding agents' config files and syncs skills, hooks and MC
 ## Install
 
 ```sh
-npm install skillrc
+npm install skillrc fleethosts
 ```
 
 Every function that reads or writes a program's own files takes a `Places`: the program's name and its folders. The library names no program; a caller passes its own. `Places` and `standardPlaces` come from [fleethosts](https://github.com/words-with-agents/fleethosts).
