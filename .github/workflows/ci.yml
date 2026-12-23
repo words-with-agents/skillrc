@@ -62,6 +62,9 @@ jobs:
 
   # The suite on Windows and macOS too, with Node 22 and 24. Pull requests run Windows, where main
   # broke after green PRs; macOS waits for main, as the org's free plan runs 5 macOS jobs at a time.
+  # The release verifies its tag without macOS: a macOS job that gets no runner is cancelled after
+  # 15 minutes, which fails the run and skips the publish. The push to main of the tagged commit
+  # runs macOS, and the publish does not wait for it.
   platforms:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -69,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["macos-latest","windows-latest"]' || '["windows-latest"]') }}
         node: [22, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
