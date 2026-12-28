@@ -1,6 +1,14 @@
-import { readFileSync, writeFileSync, linkSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import {
   createLinkTargetCache,
   linkTarget,
@@ -9,6 +17,8 @@ import {
 } from "../src/io/linker.ts";
 import { dirSnapshot } from "../src/io/fs.ts";
 import { places, scratch } from "./places.ts";
+
+vi.mock("node:fs", { spy: true });
 
 it("leaves a hand-made link at the new spelling when the recorded link is gone", () => {
   const dir = join(scratch(), "agent");
@@ -82,5 +92,32 @@ it("preserves edits saved after a copy snapshot when the source changes", () => 
     expect(readFileSync(local, "utf8")).toBe("local");
     expect(report.replaced).toEqual([]);
     expect(report.warnings).toEqual([expect.stringContaining("local edits")]);
+  }
+});
+
+it("lists a folder once for all its hand-made skills, also between new links", () => {
+  const dir = join(scratch(), "agent");
+  const target = scratch();
+  const names = Array.from({ length: 20 }, (_, i) => `skill-${i}`);
+  for (const [i, name] of names.entries()) {
+    if (i % 4 === 0) mkdirSync(join(dir, name), { recursive: true });
+    else if (i % 4 === 1) writeFileSync(join(dir, name), "");
+    else if (i % 4 === 2)
+      symlinkSync(scratch(), join(dir, name), process.platform === "win32" ? "junction" : "dir");
+  }
+  const foreign = names.filter((_, i) => i % 4 !== 3);
+  const links = names.map((name) => ({ name, target, source: "test" }));
+
+  for (const dryRun of [true, false]) {
+    vi.mocked(readdirSync).mockClear();
+    const report = linkTargetDir(places(), dir, links, { dryRun });
+    const reads = vi.mocked(readdirSync).mock.calls.filter(([path]) => path === dir);
+    expect(report.foreign).toEqual(foreign);
+    expect(report.created).toEqual(names.filter((_, i) => i % 4 === 3));
+    expect(report.warnings).toHaveLength(foreign.length);
+    for (const [i, name] of foreign.entries())
+      expect(report.warnings[i]).toContain(join(dir, name));
+    // A real run also lists the folder once to finish interrupted renames.
+    expect(reads.length).toBe(dryRun ? 1 : 2);
   }
 });
