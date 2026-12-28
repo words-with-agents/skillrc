@@ -1613,6 +1613,117 @@ it("writes state.json only at the end of a sync that changes nothing", async () 
     expect(after.sources[id]!.fetchedAt! > before.sources[id]!.fetchedAt!, id).toBe(true);
 });
 
+describe("standalone forks of one repository", () => {
+  const names = ["a", "b", "c"];
+  const skillFile = (name: string) => `skills/${name}/SKILL.md`;
+  const skills = (body: string) =>
+    Object.fromEntries(names.map((name) => [skillFile(name), skillMd(name, body)]));
+
+  /** How many fetches of a default branch git traced. */
+  const fetches = (trace: string) =>
+    readFileSync(trace, "utf8")
+      .split("\n")
+      .filter((line) => line.includes('"event":"start"') && line.includes("+HEAD:refs/")).length;
+
+  /** Forks of one repository, each with the base it was made at, and a sync that counts fetches. */
+  function forked(from: string, bases: string[]) {
+    const personal = join(root, "personal");
+    for (const name of names) write(join(personal, skillFile(name)), skillMd(name, "mine"));
+    const forks = Object.fromEntries(
+      names.map((name, i) => [
+        name,
+        { from, path: `skills/${name}`, base: bases[i]!, upstream: "git" as const },
+      ]),
+    );
+    const engine = host(() => plan([local("personal", personal, true)], { forks }));
+    let runs = 0;
+    const run = async (options?: Parameters<typeof sync>[2]) => {
+      const trace = join(root, `trace-${runs++}`);
+      write(trace, "");
+      vi.stubEnv("GIT_TRACE2_EVENT", trace);
+      const report = await sync(places, engine, options);
+      return {
+        fetches: fetches(trace),
+        updated: report.pending.map((entry) => entry.skill),
+        warnings: report.warnings.filter((warning) => warning.includes("changed upstream")),
+      };
+    };
+    return { forks, run };
+  }
+
+  it("fetches the default branch once a sync, and compares each fork with its own base", async () => {
+    const vendor = upstream("vendor", skills("one"));
+    const bases = [vendor.head()];
+    vendor.commit({ [skillFile("a")]: skillMd("a", "two") });
+    bases.push(vendor.head());
+    vendor.commit({ [skillFile("b")]: skillMd("b", "two") });
+    bases.push(vendor.head());
+    const { forks, run } = forked(vendor.url, bases);
+
+    expect(await run()).toEqual({ fetches: 1, updated: ["a", "b"], warnings: [] });
+    expect(await run()).toEqual({ fetches: 1, updated: [], warnings: [] });
+
+    vendor.commit({ [skillFile("c")]: skillMd("c", "two") });
+    expect(await run({ offline: true })).toEqual({ fetches: 0, updated: [], warnings: [] });
+    expect(await run()).toEqual({ fetches: 1, updated: ["c"], warnings: [] });
+    const upstreamNow = vendor.head();
+    expect(loadState(places).forks).toMatchObject({
+      a: { base: bases[0], upstream: upstreamNow, files: ["SKILL.md"] },
+      b: { base: bases[1], upstream: upstreamNow, files: ["SKILL.md"] },
+      c: { base: bases[2], upstream: upstreamNow, files: ["SKILL.md"] },
+    });
+
+    // Another spelling of the URL has a cache entry of its own.
+    forks.b!.from = `${vendor.url}/`;
+    expect(await run()).toEqual({ fetches: 2, updated: [], warnings: [] });
+  });
+
+  // The transport is a shell script.
+  it.skipIf(process.platform === "win32")(
+    "tries again for the next fork after a failed fetch, and stops when the sync does",
+    async () => {
+      const vendor = upstream("vendor", skills("one"));
+      const base = vendor.head();
+      // This transport speaks git's first protocol, which serves a commit no branch is at only when told to.
+      git(vendor.url, "config", "uploadpack.allowAnySHA1InWant", "true");
+      const transport = join(root, "transport");
+      const drop = join(root, "drop");
+      const hang = join(root, "hang");
+      writeFileSync(
+        transport,
+        `#!/bin/sh
+if [ -e '${hang}' ]; then exec sleep 60; fi
+if [ -e '${drop}' ]; then rm '${drop}'; exit 1; fi
+exec git-upload-pack '${vendor.url}'
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("GIT_SSH_COMMAND", transport);
+      vi.stubEnv("GIT_SSH_VARIANT", "simple");
+      const { run } = forked("ssh://git@example.test/vendor", [base, base, base]);
+      vendor.commit(skills("two"));
+
+      write(drop, "");
+      const dropped = await run();
+      expect(dropped).toMatchObject({ fetches: 2, updated: ["b", "c"] });
+      expect(dropped.warnings).toEqual([expect.stringContaining("whether a changed upstream")]);
+      expect(await run()).toEqual({ fetches: 1, updated: ["a"], warnings: [] });
+
+      const before = loadState(places).forks;
+      vendor.commit(skills("three"));
+      write(hang, "");
+      vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "5000");
+      await expect(run()).rejects.toThrow();
+      expect(fetches(join(root, "trace-2"))).toBe(1);
+      expect(loadState(places).forks).toEqual(before);
+
+      rmSync(hang);
+      vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", undefined);
+      expect(await run()).toEqual({ fetches: 1, updated: ["a", "b", "c"], warnings: [] });
+    },
+  );
+});
+
 it("keeps a changed source's record and due hook when the sync stops before its end", async () => {
   const { file, engine } = threeSources();
   expect((await sync(places, engine)).ok).toBe(true);
