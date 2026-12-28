@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { type Places, placePaths } from "fleethosts/places";
 import {
+  type CachedClone,
   changedFiles,
   changedModes,
   executables,
@@ -40,25 +41,25 @@ export function gitFork(places: Places, loaded: Plan, name: string, fork: Fork) 
     );
 }
 
-/** The fork's folder in its upstream repository, which must not lead out of the repository. */
+const forkCache = (places: Places) => join(placePaths(places).cache(), "forks");
+
+/** The fork's folder in a checkout of its upstream, which must not lead out of the repository. */
+function forkFolder(places: Places, clone: CachedClone, path: string): string {
+  const dir = join(clone.dir, path);
+  confine(places, clone.dir, dir, "read it as the fork's upstream");
+  return dir;
+}
+
 export async function forkUpstream(
   places: Places,
   fork: { from: string; path: string },
   ref?: string,
   team = false,
 ) {
-  const clone = await fetchClone(
-    places,
-    gitUrl(fork.from),
-    ref,
-    join(placePaths(places).cache(), "forks"),
-    {
-      check: team ? teamGitProblem : undefined,
-    },
-  );
-  const dir = join(clone.dir, fork.path);
-  confine(places, clone.dir, dir, `read it as the fork's upstream`);
-  return { dir, commit: clone.commit };
+  const clone = await fetchClone(places, gitUrl(fork.from), ref, forkCache(places), {
+    check: team ? teamGitProblem : undefined,
+  });
+  return { dir: forkFolder(places, clone, fork.path), commit: clone.commit };
 }
 
 /** The fork's base folder upstream, or undefined when the fork records no base. */
@@ -106,7 +107,8 @@ interface ForkHead {
  * looked, so a sync says so once; `status` says it until the fork is merged. A fork of a git
  * source in the manifest reads the commit that source synced to, and keeps what was found before
  * when that source did not update this run. A full online sync also checks standalone Git forks
- * with known Git provenance. A fork with no known Git origin is not fetched automatically.
+ * with known Git provenance, fetching each repository once however many forks came from it. A fork
+ * with no known Git origin is not fetched automatically.
  */
 export async function checkForks(
   places: Places,
@@ -118,6 +120,8 @@ export async function checkForks(
 ): Promise<{ updates: ForkUpdate[]; warnings: string[] }> {
   const updates: ForkUpdate[] = [];
   const warnings: string[] = [];
+  // Only fetches that worked: after a dropped connection the next fork of the repository tries again.
+  const fetched = new Set<string>();
   const forks = (state.forks ??= {});
   const couldNotTell = (name: string, reason: string) =>
     warnings.push(`could not tell whether ${name} changed upstream since you forked it: ${reason}`);
@@ -143,9 +147,7 @@ export async function checkForks(
               offline: true,
             },
           );
-          const dir = join(now.dir, fork.path);
-          confine(places, now.dir, dir, "read it as the fork's upstream");
-          return dir;
+          return forkFolder(places, now, fork.path);
         },
       };
     } else {
@@ -157,12 +159,18 @@ export async function checkForks(
       )
         continue;
       try {
-        const upstream = await forkUpstream(places, fork);
+        const url = gitUrl(fork.from);
+        // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
+        const clone = await fetchClone(places, url, undefined, forkCache(places), {
+          readOnly: fetched.has(url),
+        });
+        fetched.add(url);
+        const dir = forkFolder(places, clone, fork.path);
         head = {
           source: forkRepositoryLabel(fork.from),
-          commit: upstream.commit,
+          commit: clone.commit,
           team: false,
-          dir: async () => upstream.dir,
+          dir: async () => dir,
         };
       } catch {
         couldNotTell(name, "could not fetch or read the upstream skill");
