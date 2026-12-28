@@ -167,7 +167,7 @@ async function fetchSource(
   }
 }
 
-/** Fetches every source of the plan, one after the other, saving state as each is done. */
+/** Fetches every source of the plan, one after the other, saving state as each changes it. */
 export async function syncSources(run: Run) {
   const prefetch = prefetchGitSources(
     run.places,
@@ -176,6 +176,8 @@ export async function syncSources(run: Run) {
     run.dryRun,
   );
   run.prefetch = prefetch;
+  // Edits adopted from file copies and the host's notes are in the state before any source is.
+  if (!run.dryRun) run.stateFile.checkpoint();
   for (const source of run.loaded.sources) {
     await yieldToWatchdog();
     run.signal.throwIfAborted();
@@ -191,15 +193,15 @@ export async function syncSources(run: Run) {
     retireOnKindChange(run, source);
     const result = await fetchSource(run, source, prefetch);
     run.results.push(result);
-    // Saved as each source is done: a sync stopped later (its time limit, a kill) leaves no copy
-    // in the store at a version state.json does not record. Its changes stay due to the hooks
-    // until they run, so a sync stopped first leaves them to the next.
+    // Saved as each changed source is done: a sync stopped later (its time limit, a kill) leaves
+    // no copy in the store at a version state.json does not record. Its changes stay due to the
+    // hooks until they run, so a sync stopped first leaves them to the next.
     if (!run.dryRun) {
       checkpointSkillChanges(run.state, result, run.startedAt);
       const changes = changesOf(result);
       if (run.loaded.root.hooks.length > 0 && changes.length > 0)
         run.state.hooksDue = [...new Set([...(run.state.hooksDue ?? []), ...changes])];
-      run.stateFile.save();
+      run.stateFile.checkpoint(source.id);
     }
     run.signal.throwIfAborted();
   }

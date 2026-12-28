@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { jsonTemp, tempOwner } from "../src/io/fs.ts";
 import { loadState, saveState, type State, sweepJsonTemps } from "../src/sync/index.ts";
+import { StateFile } from "../src/sync/state.ts";
 import { places, scratch } from "./places.ts";
 
 describe("state.json", () => {
@@ -122,6 +123,76 @@ describe("state.json", () => {
     loadState(at, { warnings, backupInvalid: true });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("kept the old one at");
+  });
+});
+
+describe("checkpoints of a sync's state", () => {
+  function running() {
+    const root = scratch();
+    const at = { program: "fleetrc", state: join(root, "state"), config: join(root, "config") };
+    const source = () => ({ kind: "local" as const, fetchedAt: "before", skills: {}, pending: {} });
+    saveState(at, { version: 1, sources: { one: source(), two: source() }, skills: {} });
+    return { at, file: new StateFile(at, loadState(at)) };
+  }
+
+  it("leaves a new fetch date to the next save", () => {
+    const { at, file } = running();
+    file.state.sources.one!.fetchedAt = "now";
+    file.checkpoint("one");
+    expect(loadState(at).sources.one?.fetchedAt).toBe("before");
+
+    file.state.sources.two!.commit = "abc";
+    file.checkpoint("two");
+    expect(loadState(at).sources).toMatchObject({
+      one: { fetchedAt: "now" },
+      two: { commit: "abc" },
+    });
+  });
+
+  it.each<[string, (state: State) => void]>([
+    ["an install record", (state) => (state.sources.one!.skills.note = { hashes: { f: "h" } })],
+    [
+      "a held update",
+      (state) => (state.sources.one!.pending.note = { reason: "review", since: "now" }),
+    ],
+    ["a skill change", (state) => (state.skillChanges = { one: { skills: { note: "now" } } })],
+    ["a hook that is due", (state) => (state.hooksDue = ["one:note/SKILL.md"])],
+  ])("saves %s", (_what, change) => {
+    const { at, file } = running();
+    change(file.state);
+    const expected = structuredClone(file.state);
+    file.checkpoint("one");
+    expect(loadState(at)).toEqual(expected);
+  });
+
+  it("saves the first fetch of a source that had nothing to install", () => {
+    const { at, file } = running();
+    delete file.state.sources.one!.fetchedAt;
+    file.save();
+    file.state.sources.one!.fetchedAt = "now";
+    file.checkpoint("one");
+    expect(loadState(at).sources.one?.fetchedAt).toBe("now");
+  });
+
+  it("saves what changed outside the sources when it names none", () => {
+    const { at, file } = running();
+    file.state.timerNotice = "daily";
+    file.checkpoint();
+    expect(loadState(at).timerNotice).toBe("daily");
+  });
+
+  it("takes in what another command wrote, even when the source is unchanged", () => {
+    const { at, file } = running();
+    const other = loadState(at);
+    other.sources.two!.commit = "merged";
+    saveState(at, other);
+    file.state.sources.one!.fetchedAt = "now";
+    file.checkpoint("one");
+    expect(file.state.sources.two?.commit).toBe("merged");
+    expect(loadState(at).sources).toMatchObject({
+      one: { fetchedAt: "now" },
+      two: { commit: "merged" },
+    });
   });
 });
 

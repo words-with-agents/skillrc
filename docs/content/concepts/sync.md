@@ -5,7 +5,7 @@ navigation.order: 1
 icon: i-lucide-workflow
 ---
 
-A sync runs eight stages under one lock and saves state after each source, so an interrupted run never orphans files in the store. A whole sync times out after 60 minutes, naming the active stage.
+A sync runs eight stages under one lock and saves state after each source that changed, so an interrupted run never orphans files in the store. A whole sync times out after 60 minutes, naming the active stage.
 
 ## One sync runs eight stages in order
 
@@ -20,7 +20,7 @@ flowchart LR
   G --> H["Write and send report"]
 ```
 
-Each source checkpoints `state.json` after fetching. A target folder that cannot be written is an error in the report and does not stop the others. A folder in `formerTargets` keeps a skill while a `replacementTargets` folder has no usable copy of it. Interrupted [plan hooks](/reference/sync#plan-and-sources) stay due in `state.hooksDue` for the next run. Last, still under the lock, `host.beforeReport` runs, the report is written to `<state>/last-run.json`, the plan's `root.report.run` command gets it as JSON on stdin, and it is POSTed to the `root.hub` URL when the plan names one.
+After fetching a source, the sync saves changes to `state.json` immediately. If only the `fetchedAt` date changed, it waits until the next save. A target folder that cannot be written is an error in the report and does not stop the others. A folder in `formerTargets` keeps a skill while a `replacementTargets` folder has no usable copy of it. Interrupted [plan hooks](/reference/sync#plan-and-sources) stay due in `state.hooksDue` for the next run. Last, still under the lock, `host.beforeReport` runs, the report is written to `<state>/last-run.json`, the plan's `root.report.run` command gets it as JSON on stdin, and it is POSTed to the `root.hub` URL when the plan names one.
 
 ## The store and shadowing
 
