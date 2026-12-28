@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { git, GitError } from "fleethosts/exec";
 import { type Places, placePaths } from "fleethosts/places";
-import { copyDir, hashDir, lstat, moveDir, UserError, tildify } from "../io/index.ts";
+import { copyDir, hashDir, listFiles, lstat, moveDir, UserError, tildify } from "../io/index.ts";
 import { itemPath } from "./files.ts";
 import {
   type Fork,
@@ -63,18 +63,32 @@ interface Side {
   label: "local" | "upstream";
 }
 
+/** The two copies of skill `name` that a patch compares. */
+interface Pair {
+  name: string;
+  from: Side;
+  to: Side;
+}
+
 /**
- * The patch from one copy of skill `name` to another. Both are copied into a scratch folder first,
- * so the headers read `local/<name>/SKILL.md` rather than store paths.
+ * The patch between the two copies of every skill in `pairs`, from one git process. They are copied
+ * into a scratch folder first, so the headers read `local/<name>/SKILL.md` rather than store paths.
  */
-async function diffDirs(places: Places, name: string, from: Side, to: Side): Promise<string> {
+async function diffPairs(
+  places: Places,
+  pairs: readonly Pair[],
+  [from, to]: [from: string, to: string],
+): Promise<string> {
   const scratch = mkdtempSync(join(tmpdir(), `${places.program}-diff-`));
   try {
-    for (const side of [from, to]) {
-      const copy = join(scratch, side.label, name);
-      if (existsSync(side.dir)) copyDir(places, side.dir, copy);
-      else mkdirSync(copy, { recursive: true });
-    }
+    for (const pair of pairs)
+      for (const side of [pair.from, pair.to]) {
+        const copy = join(scratch, side.label, pair.name);
+        // The scratch volume can fold case even when the store distinguishes the names.
+        if (pairs.length > 1 && existsSync(copy)) throw new Error("overlapping skill folders");
+        if (existsSync(side.dir)) copyDir(places, side.dir, copy);
+        else mkdirSync(copy, { recursive: true });
+      }
     const args = [
       "-c",
       "core.quotepath=off",
@@ -83,16 +97,114 @@ async function diffDirs(places: Places, name: string, from: Side, to: Side): Pro
       "--no-color",
       "--no-prefix",
       "--",
-      `${from.label}/${name}`,
-      `${to.label}/${name}`,
+      from,
+      to,
     ];
     const result = await git(args, { cwd: scratch, allowFail: true });
     if (result.code !== 0 && result.code !== 1) throw new GitError(args, result);
+    // A read error can share the exit code for differences and leave a partial patch.
+    if (pairs.length > 1 && result.code === 1 && (!result.stdout || result.stderr))
+      throw new GitError(args, result);
     return result.stdout;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
+
+/** The patch from one copy of skill `name` to another. */
+const diffDirs = (places: Places, name: string, from: Side, to: Side): Promise<string> =>
+  diffPairs(places, [{ name, from, to }], [`${from.label}/${name}`, `${to.label}/${name}`]);
+
+/** Most bytes copied for one git process, which bounds its patch, its run time and the scratch folder. */
+const BATCH_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The size of both copies when they hold the same paths, else undefined. git pairs the files that
+ * only one side has as renames, across skills too, so a skill with such a file needs its own process.
+ */
+function sharedSize(places: Places, { from, to }: Pair): number | undefined {
+  // git follows a linked folder it is given, not one it finds inside.
+  if (!lstat(from.dir)?.isDirectory() || !lstat(to.dir)?.isDirectory()) return undefined;
+  const files = listFiles(places, from.dir).sort();
+  const others = listFiles(places, to.dir).sort();
+  if (files.length !== others.length || files.some((file, i) => file !== others[i]))
+    return undefined;
+  let size = 0;
+  for (const dir of [from.dir, to.dir])
+    for (const file of files) size += lstat(join(dir, file))?.size ?? 0;
+  return size;
+}
+
+/**
+ * Whether git's configuration makes a patch depend on the other files in the same process: an order
+ * file sorts across skills, and an external diff program is told how many files there are.
+ */
+async function patchesDependOnEachOther(): Promise<boolean> {
+  if (process.env.GIT_EXTERNAL_DIFF) return true;
+  const settings = String.raw`^diff\.(.*\.)?(command|external|orderfile)$`;
+  const found = await git(["config", "--name-only", "--get-regexp", settings], {
+    cwd: tmpdir(),
+    allowFail: true,
+  });
+  return found.code !== 1;
+}
+
+/** `pairs` in the same order, those that can share a git process grouped. */
+function batches(places: Places, pairs: readonly Pair[]): Pair[][] {
+  const out: Pair[][] = [];
+  let open: { pairs: Pair[]; size: number } | undefined;
+  for (const pair of pairs) {
+    const size = sharedSize(places, pair);
+    const last = open?.pairs.at(-1);
+    if (
+      size !== undefined &&
+      open &&
+      last &&
+      open.size + size <= BATCH_BYTES &&
+      // git walks a folder in byte order, which is not JavaScript's for every name.
+      Buffer.compare(Buffer.from(last.name), Buffer.from(pair.name)) < 0
+    ) {
+      open.pairs.push(pair);
+      open.size += size;
+      continue;
+    }
+    const next = [pair];
+    out.push(next);
+    open = size === undefined ? undefined : { pairs: next, size };
+  }
+  return out;
+}
+
+/** The patches of `pairs`, the same bytes as one `diffDirs` after another. */
+async function diffHeld(places: Places, pairs: readonly Pair[]): Promise<string> {
+  const one = ({ name, from, to }: Pair) => diffDirs(places, name, from, to);
+  if (pairs.length > 1 && !(await patchesDependOnEachOther())) {
+    try {
+      const parts: string[] = [];
+      for (const batch of batches(places, pairs)) {
+        const [first] = batch;
+        parts.push(
+          first && batch.length === 1
+            ? await one(first)
+            : await diffPairs(places, batch, ["local", "upstream"]),
+        );
+      }
+      return parts.join("");
+    } catch {
+      // One at a time below, so the error names the skill that failed.
+    }
+  }
+  const parts: string[] = [];
+  for (const pair of pairs) parts.push(await one(pair));
+  return parts.join("");
+}
+
+/** A pending update against the copy in use. */
+const heldPair = ({ store, label }: Pick<ReturnType<typeof kept>, "store" | "label">): Pair => ({
+  name: label,
+  from: { dir: store.live, label: "local" },
+  to: { dir: store.upstream, label: "upstream" },
+});
 
 /** A vendored skill's or file's pending update against the copy in use, or else its local edits. */
 function diffVendored(
@@ -102,13 +214,10 @@ function diffVendored(
   located: Pick<Located, "name" | "item">,
 ): Promise<string> {
   const { records, key, store, label } = kept(places, state, source, located);
-  if (Object.hasOwn(records.pending, key))
-    return diffDirs(
-      places,
-      label,
-      { dir: store.live, label: "local" },
-      { dir: store.upstream, label: "upstream" },
-    );
+  if (Object.hasOwn(records.pending, key)) {
+    const { name, from, to } = heldPair({ store, label });
+    return diffDirs(places, name, from, to);
+  }
   return diffDirs(
     places,
     label,
@@ -148,8 +257,13 @@ export async function diffPending(places: Places, loaded: Plan): Promise<string>
   const parts: string[] = [];
   for (const source of loaded.sources) {
     if (isVendored(source)) {
-      for (const name of Object.keys(state.sources[source.id]?.pending ?? {}).sort())
-        parts.push(await diffVendored(places, state, source, { name }));
+      const held = Object.keys(state.sources[source.id]?.pending ?? {}).sort();
+      parts.push(
+        await diffHeld(
+          places,
+          held.map((name) => heldPair(kept(places, state, source, { name }))),
+        ),
+      );
       for (const [name, files] of Object.entries(state.sources[source.id]?.files ?? {})) {
         const kind = ITEM_KINDS.find((known) => known === name);
         if (kind === undefined) continue;
