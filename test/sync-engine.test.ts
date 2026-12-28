@@ -1580,6 +1580,61 @@ it("keeps surviving Codex hook groups unchanged when their source is unavailable
   expect(readFileSync(file, "utf8")).toBe(edited);
 });
 
+/** Three local sources with one skill each, and a hook on the second. */
+function threeSources() {
+  const ids = ["one", "two", "three"];
+  const file = (id: string) => join(root, id, "skills", id, "SKILL.md");
+  for (const id of ids) write(file(id), skillMd(id, "before"));
+  const current = plan(
+    ids.map((id) => local(id, join(root, id))),
+    { hooks: [{ name: "changed", run: "echo changed", on: ["two:**"] }] },
+  );
+  return { ids, file, engine: host(() => current) };
+}
+
+it("writes state.json only at the end of a sync that changes nothing", async () => {
+  const { ids, engine } = threeSources();
+  expect((await sync(places, engine)).ok).toBe(true);
+  const before = loadState(places);
+  const rename = vi.spyOn(fs, "renameSync");
+  syncBuiltinESMExports();
+  let saves: number;
+  try {
+    expect((await sync(places, engine)).ok).toBe(true);
+    saves = rename.mock.calls.filter(([, to]) => to === join(places.state, "state.json")).length;
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  }
+  // Before the hooks run and after, however many sources there are.
+  expect(saves).toBe(2);
+  const after = loadState(places);
+  for (const id of ids)
+    expect(after.sources[id]!.fetchedAt! > before.sources[id]!.fetchedAt!, id).toBe(true);
+});
+
+it("keeps a changed source's record and due hook when the sync stops before its end", async () => {
+  const { file, engine } = threeSources();
+  expect((await sync(places, engine)).ok).toBe(true);
+  const before = loadState(places);
+  write(file("two"), skillMd("two", "after"));
+  const stopped: SyncHost = {
+    ...engine,
+    formerTargets: () => {
+      throw new Error("stopped");
+    },
+  };
+  await expect(sync(places, stopped)).rejects.toThrow("stopped");
+  const saved = loadState(places);
+  expect(saved.sources.two?.skills).not.toEqual(before.sources.two?.skills);
+  expect(saved.hooksDue).toEqual(["two:skills/two/SKILL.md"]);
+  expect(Object.keys(saved.skillChanges ?? {})).toEqual(["two"]);
+
+  const next = await sync(places, engine);
+  expect(next.hooks).toMatchObject([{ name: "changed", matched: ["two:skills/two/SKILL.md"] }]);
+  expect(loadState(places)).not.toHaveProperty("hooksDue");
+});
+
 it("does not write a Claude plugin unless the host enables it", async () => {
   const folder = join(root, "definitions");
   const claudeHome = join(home, ".claude");

@@ -4,6 +4,7 @@ import { type Places, placePaths } from "fleethosts/places";
 import {
   dict,
   type EntryRecord,
+  fileStamp,
   type Hashes,
   isRecord,
   JsonFileError,
@@ -515,6 +516,18 @@ function stateOnDisk(places: Places): State | undefined {
   }
 }
 
+/** What `StateFile.checkpoint` compares: whether a source was ever fetched counts, not when. */
+function checkpointed(state: State, id: string | undefined) {
+  if (id === undefined) return state;
+  const source = Object.hasOwn(state.sources, id) ? state.sources[id] : undefined;
+  const changes = state.skillChanges;
+  return [
+    { ...source, fetchedAt: source?.fetchedAt !== undefined },
+    changes && Object.hasOwn(changes, id) ? changes[id] : undefined,
+    state.hooksDue,
+  ];
+}
+
 /**
  * The state a long run (a sync) holds and saves more than once. Each save reads state.json again
  * and keeps what another writer changed since this run read it, down to each skill's install
@@ -526,17 +539,38 @@ export class StateFile {
   readonly state: State;
   /** The state as this run last read or saved it. */
   private base: State;
+  /** state.json's stamp then, which tells when another writer has replaced the file. */
+  private stamp: string;
 
   constructor(places: Places, state: State) {
     this.places = places;
     this.state = state;
     this.base = JSON.parse(JSON.stringify(state));
+    this.stamp = this.stampOnDisk();
+  }
+
+  private stampOnDisk() {
+    return fileStamp(placePaths(this.places).state()).stamp;
+  }
+
+  /**
+   * Saves only when a sync stopped now would lose something: a change to the source `id` (without
+   * one, to anything), or another writer's, which `save` merges in. A new `fetchedAt` date alone
+   * waits for the next save, since each save rewrites the whole file.
+   */
+  checkpoint(id?: string) {
+    if (
+      this.stampOnDisk() !== this.stamp ||
+      !sameValue(checkpointed(this.state, id), checkpointed(this.base, id))
+    )
+      this.save();
   }
 
   save() {
     // State, a source or a skill's record, the source's skills or pending, one skill's record.
     const next = merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4);
     saveState(this.places, next);
+    this.stamp = this.stampOnDisk();
     this.base = JSON.parse(JSON.stringify(next));
     if (next === this.state) return;
     // In place, so whoever holds `state` sees what was merged in.
