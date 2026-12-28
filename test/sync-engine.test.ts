@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { create } from "tar";
-import { hashValue, type Places } from "skillrc/io";
+import { copiedFiles, hashValue, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -1655,4 +1655,130 @@ it("does not write a Claude plugin unless the host enables it", async () => {
   expect(report.ok).toBe(true);
   expect(report.entries?.added).toEqual([]);
   expect(existsSync(join(claudeHome, "skills", PROGRAM))).toBe(false);
+});
+
+describe("a sync while an update is held", () => {
+  const script = "#!/bin/sh\necho held\n";
+  const store = (copy: "live" | "upstream", file: string) =>
+    join(places.state, "store", "team", copy, file);
+  const pending = () => loadState(places).sources.team!.pending;
+
+  /**
+   * A source of three skills whose `held` skill has an update waiting. `loops` links to a folder it
+   * already holds, which every staging warns about.
+   */
+  async function heldUpdate(update: "auto" | "review") {
+    const team = upstream("team", {
+      "skills/held/SKILL.md": skillMd("held", "one"),
+      "skills/loops/SKILL.md": skillMd("loops", "one"),
+      "skills/loops/docs/note.md": "note\n",
+      "skills/plain/SKILL.md": skillMd("plain", "one"),
+    });
+    const work = join(root, "upstream", "team");
+    symlinkSync("docs", join(work, "skills", "loops", "again"));
+    team.commit({});
+    const source: GitSource = { ...vendored("team", team.url), update };
+    const engine = host(() => plan([source]));
+    expect((await sync(places, engine)).ok).toBe(true);
+    if (update === "auto") write(store("live", "held/SKILL.md"), skillMd("held", "mine"));
+    write(join(work, "skills", "held", "run.sh"), script);
+    chmodSync(join(work, "skills", "held", "run.sh"), 0o755);
+    team.commit({ "skills/held/SKILL.md": skillMd("held", "two") });
+    const first = await sync(places, engine);
+    expect(first.pending).toHaveLength(1);
+    return { team, source, engine, first };
+  }
+
+  it("stages the held skill alone and reports the same", async () => {
+    const { source, engine, first } = await heldUpdate("auto");
+    const since = pending().held!.since;
+    const before = copiedFiles();
+    const again = await sync(places, engine);
+    // The two files of `held`, and the two of `loops`, whose links are resolved to measure it.
+    expect(copiedFiles() - before).toBe(4);
+    expect(again.pending).toEqual(first.pending);
+    expect(again.edited).toEqual(first.edited);
+    expect(again.skills.names).toEqual(["held", "loops", "plain"]);
+    expect(again.skills).toMatchObject({ added: [], updated: [], removed: [] });
+    expect(pending().held!.since).toBe(since);
+    expect(readFileSync(store("live", "held/SKILL.md"), "utf8")).toBe(skillMd("held", "mine"));
+
+    // The linked folder is reported by every sync that waits, as by the one that held the update.
+    const warnings = again.sources.find(({ id }) => id === source.id)!.warnings;
+    expect(warnings.join("\n")).toContain("loops: left out 1 link");
+    expect(warnings).toEqual(first.sources.find(({ id }) => id === source.id)!.warnings);
+  });
+
+  it("repairs a damaged held copy, its execute bit included", async () => {
+    const { engine } = await heldUpdate("auto");
+    const held = store("upstream", "held/run.sh");
+    write(held, "damaged\n");
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(readFileSync(held, "utf8")).toBe(script);
+    if (process.platform !== "win32") {
+      chmodSync(held, 0o644);
+      expect((await sync(places, engine)).ok).toBe(true);
+      expect(fs.statSync(held).mode & 0o111).not.toBe(0);
+    }
+    rmSync(store("upstream", "held"), { recursive: true });
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(readFileSync(held, "utf8")).toBe(script);
+  });
+
+  it("installs the update once the edit is undone", async () => {
+    const { engine } = await heldUpdate("auto");
+    write(store("live", "held/SKILL.md"), skillMd("held", "one"));
+    const report = await sync(places, engine);
+    expect(report.skills.updated).toEqual(["held"]);
+    expect(pending()).toEqual({});
+    expect(readFileSync(store("live", "held/SKILL.md"), "utf8")).toBe(skillMd("held", "two"));
+  });
+
+  it("applies an approved update", async () => {
+    const { engine } = await heldUpdate("review");
+    expect((await sync(places, engine)).sources[0]!.status).toBe("review");
+    const report = await sync(places, engine, { apply: "team" });
+    expect(report.skills.updated).toEqual(["held"]);
+    expect(report.skills.names).toEqual(["held", "loops", "plain"]);
+    expect(pending()).toEqual({});
+    expect(readFileSync(store("live", "held/run.sh"), "utf8")).toBe(script);
+  });
+
+  it("keeps everything when the source cannot be reached, then takes a newer commit", async () => {
+    const { team, engine, first } = await heldUpdate("auto");
+    const waiting = pending();
+    renameSync(team.url, `${team.url}.away`);
+    const lost = await sync(places, engine);
+    expect(lost.sources[0]!.status).toBe("error");
+    expect(lost.pending).toEqual(first.pending);
+    expect(pending()).toEqual(waiting);
+    expect(lost.skills.names).toEqual(["held", "loops", "plain"]);
+
+    renameSync(`${team.url}.away`, team.url);
+    team.commit({
+      "skills/held/SKILL.md": skillMd("held", "three"),
+      "skills/plain/SKILL.md": skillMd("plain", "three"),
+    });
+    const report = await sync(places, engine);
+    expect(report.skills.updated).toEqual(["plain"]);
+    expect(readFileSync(store("live", "plain/SKILL.md"), "utf8")).toBe(skillMd("plain", "three"));
+    expect(readFileSync(store("upstream", "held/SKILL.md"), "utf8")).toBe(skillMd("held", "three"));
+    expect(readFileSync(store("live", "held/SKILL.md"), "utf8")).toBe(skillMd("held", "mine"));
+    expect(pending().held!.commit).toBe(team.head());
+  });
+
+  it("follows a source whose skill list changes at the same commit", async () => {
+    const { source, engine } = await heldUpdate("auto");
+    source.exclude = ["plain"];
+    expect((await sync(places, engine)).skills).toMatchObject({
+      names: ["held", "loops"],
+      removed: ["plain"],
+    });
+    delete source.exclude;
+    expect((await sync(places, engine)).skills).toMatchObject({
+      names: ["held", "loops", "plain"],
+      added: ["plain"],
+    });
+    expect(Object.keys(pending())).toEqual(["held"]);
+  });
 });
