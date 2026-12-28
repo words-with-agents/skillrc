@@ -1664,10 +1664,10 @@ describe("a sync while an update is held", () => {
   const pending = () => loadState(places).sources.team!.pending;
 
   /**
-   * A source of three skills whose `held` skill has an update waiting. `loops` links to a folder it
+   * A source of three skills whose `held` skill has an update waiting. Optionally, `loops` links to a folder it
    * already holds, which every staging warns about.
    */
-  async function heldUpdate(update: "auto" | "review") {
+  async function heldUpdate(update: "auto" | "review", linked = false) {
     const team = upstream("team", {
       "skills/held/SKILL.md": skillMd("held", "one"),
       "skills/loops/SKILL.md": skillMd("loops", "one"),
@@ -1675,8 +1675,10 @@ describe("a sync while an update is held", () => {
       "skills/plain/SKILL.md": skillMd("plain", "one"),
     });
     const work = join(root, "upstream", "team");
-    symlinkSync("docs", join(work, "skills", "loops", "again"));
-    team.commit({});
+    if (linked) {
+      symlinkSync("docs", join(work, "skills", "loops", "again"), "dir");
+      team.commit({});
+    }
     const source: GitSource = { ...vendored("team", team.url), update };
     const engine = host(() => plan([source]));
     expect((await sync(places, engine)).ok).toBe(true);
@@ -1690,24 +1692,33 @@ describe("a sync while an update is held", () => {
   }
 
   it("stages the held skill alone and reports the same", async () => {
-    const { source, engine, first } = await heldUpdate("auto");
+    const { engine, first } = await heldUpdate("auto");
     const since = pending().held!.since;
     const before = copiedFiles();
     const again = await sync(places, engine);
-    // The two files of `held`, and the two of `loops`, whose links are resolved to measure it.
-    expect(copiedFiles() - before).toBe(4);
+    expect(copiedFiles() - before).toBe(2); // held/SKILL.md and held/run.sh
     expect(again.pending).toEqual(first.pending);
     expect(again.edited).toEqual(first.edited);
     expect(again.skills.names).toEqual(["held", "loops", "plain"]);
     expect(again.skills).toMatchObject({ added: [], updated: [], removed: [] });
     expect(pending().held!.since).toBe(since);
     expect(readFileSync(store("live", "held/SKILL.md"), "utf8")).toBe(skillMd("held", "mine"));
-
-    // The linked folder is reported by every sync that waits, as by the one that held the update.
-    const warnings = again.sources.find(({ id }) => id === source.id)!.warnings;
-    expect(warnings.join("\n")).toContain("loops: left out 1 link");
-    expect(warnings).toEqual(first.sources.find(({ id }) => id === source.id)!.warnings);
   });
+
+  // Git on Windows can check out a symlink as a regular file.
+  it.skipIf(process.platform === "win32")(
+    "still measures settled skills with folder links",
+    async () => {
+      const { source, engine, first } = await heldUpdate("auto", true);
+      const before = copiedFiles();
+      const again = await sync(places, engine);
+      // Two held files plus two copied while resolving the folder link.
+      expect(copiedFiles() - before).toBe(4);
+      const warnings = again.sources.find(({ id }) => id === source.id)!.warnings;
+      expect(warnings.join("\n")).toContain("loops: left out 1 link");
+      expect(warnings).toEqual(first.sources.find(({ id }) => id === source.id)!.warnings);
+    },
+  );
 
   it("repairs a damaged held copy, its execute bit included", async () => {
     const { engine } = await heldUpdate("auto");
