@@ -53,6 +53,7 @@ import {
   recoverStore,
   rebuildRecords,
   nothingNew,
+  settledSkills,
   treeKey,
 } from "./store.ts";
 import {
@@ -376,6 +377,7 @@ async function stageSkills(
   staging: string,
   chosen: readonly Found[],
   linked: readonly LinkedFolder[],
+  settled: ReadonlySet<string>,
 ) {
   const { root } = opened;
   const install = async (handle: SkillSource, names: string[], cwd: string) => {
@@ -395,7 +397,8 @@ async function stageSkills(
     }
     return installed.installed;
   };
-  // Each skill's folder is measured before `skills` copies it, which follows folder links.
+  // Each skill's folder is measured before `skills` copies it, which follows folder links. Settled
+  // skills are measured too: they count toward the source's limits, and their warnings still show.
   const budget = sourceBudget();
   const retainRefused = (name: string) => {
     if (!state.skills[name] || !existsSync(storePaths(ctx.storeDir, name).live)) return;
@@ -416,16 +419,14 @@ async function stageSkills(
       out.warnings,
     );
     if (dir === join(opened.root, skill.path)) return true;
-    if (dir) fanned.push({ skill, dir });
-    else retainRefused(skill.name);
+    if (dir) {
+      if (!settled.has(skill.name)) fanned.push({ skill, dir });
+    } else retainRefused(skill.name);
     return false;
   });
-  if (fromHandle.length > 0)
-    for (const target of await install(
-      opened.handle,
-      fromHandle.map((skill) => skill.name),
-      staging,
-    ))
+  const names = fromHandle.map((skill) => skill.name).filter((name) => !settled.has(name));
+  if (names.length > 0)
+    for (const target of await install(opened.handle, names, staging))
       run.staged.set(target.skill, target.path);
   for (const [i, { skill, dir }] of fanned.entries()) {
     const handle = await discover(dir, undefined, [], true);
@@ -466,6 +467,7 @@ async function stageSkills(
           );
           continue;
         }
+        if (settled.has(name)) continue;
         for (const target of await install(handle, [name], join(staging, `link-${i}`)))
           run.staged.set(link.name, target.path);
       } finally {
@@ -588,6 +590,7 @@ async function fetchVendored(
       out.to = opened.version;
       return out;
     }
+    const settled = settledSkills(source, state, ctx, opened, chosen);
     // In the store, on its file system, so what is staged is renamed into place, not copied.
     if (ctx.dryRun) staging = mkdtempSync(join(tmpdir(), `${ctx.places.program}-stage-`));
     else {
@@ -595,7 +598,7 @@ async function fetchVendored(
       rmSync(staging, { recursive: true, force: true });
       mkdirSync(staging, { recursive: true });
     }
-    await stageSkills(source, state, ctx, out, run, opened, staging, chosen, linked);
+    await stageSkills(source, state, ctx, out, run, opened, staging, chosen, linked, settled);
     if (source.kind === "index")
       heldBackFromIndex(source, state, ctx, out, {
         listed,
@@ -612,12 +615,13 @@ async function fetchVendored(
     if (opened.root) linkedSkillMds(source, opened.root, chosen, run.staged, out.warnings);
     const earlier = await earlierCopies(ctx, state, opened, chosen, run.staged);
     ctx.signal?.throwIfAborted();
-    carryRenames(state, ctx, out, chosen, run.staged);
+    carryRenames(state, ctx, out, chosen, run.staged, settled);
     applyVendored(source, state, ctx, out, chosen, run.staged, {
       rebuilt,
       firstRun,
       earlier,
       heldBack: run.heldBack,
+      settled,
       commit: source.kind === "git" ? opened.version : undefined,
       version: source.kind === "npm" ? opened.version : undefined,
       npmPackageKey: opened.npmPackageKey,

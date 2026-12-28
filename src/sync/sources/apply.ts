@@ -208,8 +208,9 @@ export function carryRenames(
   out: SourceResult,
   chosen: readonly Found[],
   staged: ReadonlyMap<string, string>,
+  settled: ReadonlySet<string>,
 ) {
-  const upstream = chosen.filter((skill) => staged.has(skill.name));
+  const upstream = chosen.filter((skill) => staged.has(skill.name) || settled.has(skill.name));
   if (upstream.every((skill) => state.skills[skill.name])) return;
   const now = new Set(upstream.map((skill) => skill.name));
   const previous = new Map<string, [string, InstalledCopy]>();
@@ -556,6 +557,7 @@ export function applyVendored(
     version,
     npmPackageKey,
     heldBack = new Set(),
+    settled = new Set(),
     reviewRemovals,
   }: {
     /** Skills whose install record was rebuilt from the store this run. */
@@ -571,6 +573,8 @@ export function applyVendored(
     npmPackageKey?: string;
     /** Skills upstream still has but whose download was refused: their copy stays as it is. */
     heldBack?: ReadonlySet<string>;
+    /** Skills that were not staged because their copy is from this revision already. */
+    settled?: ReadonlySet<string>;
     reviewRemovals?: ReadonlySet<string>;
   },
 ) {
@@ -587,11 +591,17 @@ export function applyVendored(
     const from = staged.get(skill.name);
     if (from)
       applyVendoredSkill(source, state, ctx, out, run, skill, from, { rebuilt, firstRun, earlier });
+    else if (settled.has(skill.name))
+      out.skills.push({
+        name: skill.name,
+        dir: storePaths(ctx.storeDir, skill.name).live,
+        path: skill.path,
+      });
   }
   for (const entry of out.pending)
     if (heldBack.has(entry.skill) && !run.pending.has(entry.skill))
       run.pending.set(entry.skill, entry);
-  const kept = new Set(chosen.filter((skill) => staged.has(skill.name)).map((skill) => skill.name));
+  const kept = new Set([...staged.keys(), ...settled]);
   for (const [name, record] of Object.entries(state.skills))
     if (!kept.has(name))
       dropVendoredSkill(source, state, ctx, out, run, name, record, heldBack, reviewRemovals);

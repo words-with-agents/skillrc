@@ -406,6 +406,19 @@ export function rebuildRecords(places: Places, state: SourceState, storeDir: str
   return rebuilt.sort();
 }
 
+/** Whether a fetch gave the commit or version the source's last complete sync ended on. */
+function sameRevision(
+  source: VendoredSource,
+  state: SourceState,
+  { version, npmPackageKey }: { version: string | undefined; npmPackageKey?: string },
+): boolean {
+  // A well-known index has no version to compare.
+  if (source.kind === "index" || version === undefined) return false;
+  if (source.kind === "npm")
+    return version === state.version && !!npmPackageKey && npmPackageKey === state.npmPackageKey;
+  return version === state.commit;
+}
+
 /**
  * Whether a fetch brought nothing to apply: the same commit or version as last time, the same
  * skills, every one still in the store, and nothing waiting. Then nothing is staged or copied.
@@ -414,14 +427,10 @@ export function nothingNew(
   source: VendoredSource,
   state: SourceState,
   ctx: SourceContext,
-  { version, npmPackageKey }: { version: string | undefined; npmPackageKey?: string },
+  opened: { version: string | undefined; npmPackageKey?: string },
   chosen: readonly Found[],
 ): boolean {
-  // A well-known index has no version to compare.
-  if (source.kind === "index" || version === undefined) return false;
-  if (version !== (source.kind === "npm" ? state.version : state.commit)) return false;
-  if (source.kind === "npm" && (!npmPackageKey || npmPackageKey !== state.npmPackageKey))
-    return false;
+  if (!sameRevision(source, state, opened)) return false;
   if (Object.keys(state.pending).length > 0) return false;
   if (chosen.length !== Object.keys(state.skills).length) return false;
   return chosen.every(
@@ -430,6 +439,32 @@ export function nothingNew(
       (source.kind !== "git" || !!state.skills[skill.name]?.commit) &&
       existsSync(storePaths(ctx.storeDir, skill.name).live),
   );
+}
+
+/**
+ * The skills a fetch need not stage while others wait: installed from this same revision, with no
+ * update held. A held one is always staged, since only the fetched copy shows whether the one in
+ * the store is still whole, execute bits included.
+ */
+export function settledSkills(
+  source: VendoredSource,
+  state: SourceState,
+  ctx: SourceContext,
+  opened: { version: string | undefined; npmPackageKey?: string },
+  chosen: readonly Found[],
+): ReadonlySet<string> {
+  if (!sameRevision(source, state, opened)) return new Set();
+  const settled = chosen.filter(({ name, path }) => {
+    const record = state.skills[name];
+    if (!record || record.path !== path || Object.hasOwn(state.pending, name)) return false;
+    // A skill refused at this revision keeps the record of an earlier one.
+    const installed =
+      source.kind === "npm"
+        ? record.version === opened.version && record.npmPackageKey === opened.npmPackageKey
+        : record.commit === opened.version;
+    return installed && existsSync(storePaths(ctx.storeDir, name).live);
+  });
+  return new Set(settled.map((skill) => skill.name));
 }
 
 export const publicationPaths = (storeDir: string, name: string) =>
