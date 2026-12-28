@@ -12,7 +12,7 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   changedModes,
   copyResolved,
@@ -210,6 +210,8 @@ interface Linking {
   /** The skills to link, by name, without those whose name no folder can have. */
   wanted: Map<string, DesiredLink>;
   cache?: LinkTargetCache;
+  /** The names in `dir`, read by the first warning that needs them (see `listedName`). */
+  listed?: Set<string>;
 }
 
 const failed = ({ report, dir }: Linking, name: string, error: unknown) =>
@@ -250,6 +252,8 @@ function writeLink(linking: Linking, name: string, link: DesiredLink, replacing:
   const path = join(dir, name);
   if (!dryRun) {
     if (replacing) {
+      // On a disk that ignores case, `Mine` can replace `mine` and change what the folder lists.
+      if (!linking.listed?.has(name)) linking.listed = undefined;
       if (lstat(path)?.isSymbolicLink()) removeLink(path);
       else rmSync(path, { recursive: true, force: true });
     }
@@ -343,9 +347,10 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
     }
     if (record && record.kind !== "copy") writeLink(linking, link.name, link, true);
     else {
+      const listed = listedName(linking, link.name);
       report.foreign.push(link.name);
       report.warnings.push(
-        `${tildify(listedPath(dir, link.name))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(dir, link.name)}`,
+        `${tildify(join(dir, listed))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(listed, link.name)}`,
       );
     }
     return;
@@ -380,9 +385,10 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
     }
     return;
   }
+  const listed = listedName(linking, link.name);
   report.foreign.push(link.name);
   report.warnings.push(
-    `${tildify(listedPath(dir, link.name))} is a ${current.isDirectory() ? "folder" : "file"} ${places.program} did not make, so it stays${sameFolderNote(dir, link.name)}`,
+    `${tildify(join(dir, listed))} is a ${current.isDirectory() ? "folder" : "file"} ${places.program} did not make, so it stays${sameFolderNote(listed, link.name)}`,
   );
 }
 
@@ -474,23 +480,26 @@ export function linkTargetDir(
 }
 
 /**
- * `dir/name` as the folder lists it. On a disk that ignores case or Unicode normalization (macOS,
- * Windows), the skill `Mine` finds the folder `mine`, and a message should name the folder.
+ * `name` as the folder lists it. On a disk that ignores case or Unicode normalization (macOS,
+ * Windows), the skill `Mine` finds the folder `mine`, and a message should name the folder. Reads
+ * the folder again only for a name the last read did not list, so a folder of clashing skills is
+ * not read once per skill.
  */
-function listedPath(dir: string, name: string): string {
-  let entries: string[];
+function listedName(linking: Linking, name: string): string {
+  if (linking.listed?.has(name)) return name;
   try {
-    entries = readdirSync(dir);
+    linking.listed = new Set(readdirSync(linking.dir));
   } catch {
-    return join(dir, name);
+    // The folder can be searched but not listed: the message uses the skill's own name.
+    return name;
   }
-  if (entries.includes(name)) return join(dir, name);
-  return join(dir, entries.find((entry) => nameKey(entry) === nameKey(name)) ?? name);
+  if (linking.listed.has(name)) return name;
+  const key = nameKey(name);
+  return linking.listed.values().find((entry) => nameKey(entry) === key) ?? name;
 }
 
 /** Why a skill meets a folder with another name, when it does. */
-function sameFolderNote(dir: string, name: string): string {
-  const listed = basename(listedPath(dir, name));
+function sameFolderNote(listed: string, name: string): string {
   return listed === name
     ? ""
     : `; this disk keeps "${listed}" and the skill "${name}" in one folder, so ${name} is not linked there`;
