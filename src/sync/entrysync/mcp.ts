@@ -24,6 +24,7 @@ import {
   UserError,
   valueAt,
 } from "../../io/index.ts";
+import { addTomlTables } from "../../io/tomledit.ts";
 import { isMcpAgent, mcpEntries, type McpAgent, type McpEntry } from "../../definitions/index.ts";
 import {
   type FileEntry,
@@ -361,6 +362,52 @@ function mergeToml(m: McpMerge) {
   }
 }
 
+/** `text` with every change made at once, when each only adds a server; else undefined. */
+function addServers(
+  text: string,
+  doc: Record<string, unknown>,
+  table: string,
+  decisions: readonly ServerDecision[],
+): string | undefined {
+  const added: [string, unknown][] = [];
+  for (const { name, decision } of decisions) {
+    if (decision.action === "update" || decision.action === "prune") return undefined;
+    if (writes(decision)) added.push([name, decision.value]);
+  }
+  return added.length === 0 ? text : addTomlTables(text, doc, table, added);
+}
+
+/** Each change on its own, so that one refused leaves the others. */
+function editServers(
+  m: McpMerge,
+  before: string,
+  table: string,
+  decisions: readonly ServerDecision[],
+) {
+  let text = before;
+  const done: ServerDecision[] = [];
+  for (const { name, decision } of decisions) {
+    if (writes(decision) || decision.action === "prune") {
+      const edited = setTomlTable(
+        m.places,
+        text,
+        table,
+        name,
+        writes(decision) ? decision.value : undefined,
+      );
+      if ("refused" in edited) {
+        m.ledger.report.errors.push(
+          `${tildify(m.file)}: ${m.prefix}${name} was left as it is: ${edited.refused}`,
+        );
+        continue;
+      }
+      text = edited.text;
+    }
+    done.push({ name, decision });
+  }
+  return { text, done };
+}
+
 function foldIntoToml(m: McpMerge, target: string) {
   const { places, file, ledger, dryRun } = m;
   const snapshot = readText(target);
@@ -373,28 +420,15 @@ function foldIntoToml(m: McpMerge, target: string) {
     ledger.report.errors.push(`${tildify(file)} is not valid TOML: ${errorMessage(error)}`);
     return;
   }
-  let text = before;
-  const done: ServerDecision[] = [];
-  for (const name of m.names) {
-    const decision = decideServer(m, name, valueAt(doc, [table, name]));
-    if (writes(decision) || decision.action === "prune") {
-      const edited = setTomlTable(
-        places,
-        text,
-        table,
-        name,
-        writes(decision) ? decision.value : undefined,
-      );
-      if ("refused" in edited) {
-        ledger.report.errors.push(
-          `${tildify(file)}: ${m.prefix}${name} was left as it is: ${edited.refused}`,
-        );
-        continue;
-      }
-      text = edited.text;
-    }
-    done.push({ name, decision });
-  }
+  const decisions = m.names.map((name) => ({
+    name,
+    decision: decideServer(m, name, valueAt(doc, [table, name])),
+  }));
+  const added = addServers(before, doc, table, decisions);
+  const { text, done } =
+    added === undefined
+      ? editServers(m, before, table, decisions)
+      : { text: added, done: decisions };
   if (text !== before && !dryRun) {
     const mode = snapshot === undefined ? 0o600 : statSync(target).mode & 0o7777;
     if (!replaceIfUnchanged(places, target, snapshot, text, mode)) {

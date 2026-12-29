@@ -213,3 +213,23 @@ it.each([1, 100])("parses the file once when none of its %i servers changed", as
   expect(again.text).toBe(text);
   expect(parse).toHaveBeenCalledTimes(1);
 });
+
+it("adds the other servers and reports a refused server once", async () => {
+  writeFileSync(config, 'model = "o3"\n');
+  // TOML cannot represent half of a surrogate pair.
+  define({ a: "a", bad: "\ud800", c: "c" });
+  const { text, entries, report, records } = await run();
+  expect(text).toBe(`model = "o3"\n\n${server("a", "a")}\n${server("c", "c")}`);
+  expect(entries.added).toEqual([id("a"), id("c")]);
+  expect(report.errors).toEqual([expect.stringContaining("mcp/codex/bad was left as it is")]);
+  expect(records).toEqual([id("a"), id("c")]);
+});
+
+it("checks all new servers in one reparse", async () => {
+  writeFileSync(config, 'model = "o3"\n');
+  define({ a: "a", b: "b", c: "c" });
+  const toml = createRequire(import.meta.url)("smol-toml") as typeof SmolToml;
+  const parse = vi.spyOn(toml, "parse");
+  expect((await run()).entries.added).toEqual([id("a"), id("b"), id("c")]);
+  expect(parse).toHaveBeenCalledTimes(2);
+});

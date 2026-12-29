@@ -141,8 +141,10 @@ function* statements(text: string): Generator<Statement> {
 const startsWith = (key: readonly string[], prefix: readonly string[]) =>
   prefix.every((part, i) => key[i] === part);
 
+const isBareKey = (part: string) => /^[A-Za-z0-9_-]+$/.test(part);
+
 /** A table key as TOML writes it: bare where it can be, else a basic string. */
-const tomlKey = (part: string) => (/^[A-Za-z0-9_-]+$/.test(part) ? part : JSON.stringify(part));
+const tomlKey = (part: string) => (isBareKey(part) ? part : JSON.stringify(part));
 
 /**
  * The document as smol-toml reads it, every table a `dict`. A parse error says only where: its
@@ -193,6 +195,70 @@ export function readTomlTable(text: string, table: string, name: string): unknow
   return tableEntry(read(text), table, name);
 }
 
+const lineBreakOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+/** `[<table>.<name>]` in header form, with its subtables. */
+const tableBlock = (table: string, name: string, value: unknown, eol: string) =>
+  loadToml()
+    .stringify(dict([[table, dict([[name, value]])]]))
+    .replace(/\n+$/, "\n")
+    .split("\n")
+    .join(eol);
+
+/** `text` with `block` after the last table under `table`, else at the end. */
+function insertBlock(
+  text: string,
+  all: readonly Statement[],
+  table: string,
+  block: string,
+  eol: string,
+): string {
+  const last = all.findLastIndex(
+    (statement) => statement.kind === "header" && startsWith(statement.key, [table]),
+  );
+  if (last === -1) {
+    const ended = text === "" || text.endsWith("\n") ? text : text + eol;
+    // A blank line before the new table, unless the file is empty or ends with one.
+    return ended + (ended === "" || /\n[ \t]*\r?\n$/.test(ended) ? "" : eol) + block;
+  }
+  let { end } = all[last]!;
+  for (const next of all.slice(last + 1)) {
+    if (next.kind === "header") break;
+    if (next.kind === "pair") end = next.end;
+  }
+  const lineBreak = end === text.length && !text.endsWith("\n") ? eol : "";
+  return text.slice(0, end) + lineBreak + eol + block + text.slice(end);
+}
+
+/**
+ * `text` with every table of `entries` added in their order, byte for byte as `setTomlTable` adds
+ * them one by one, but parsed once. `doc` is `read(text)`. Undefined when the result would not be
+ * exactly `doc` plus `entries`; `setTomlTable` then says which entry it refuses, and why.
+ */
+export function addTomlTables(
+  text: string,
+  doc: Record<string, unknown>,
+  table: string,
+  entries: readonly (readonly [name: string, value: unknown])[],
+): string | undefined {
+  const tables = Object.hasOwn(doc, table) ? doc[table] : dict();
+  if (!isBareKey(table) || !isRecord(tables) || !entries.every(([, value]) => isRecord(value)))
+    return undefined;
+  const eol = lineBreakOf(text);
+  try {
+    const blocks = entries.map(([name, value]) => tableBlock(table, name, value, eol));
+    const out = insertBlock(text, [...statements(text)], table, blocks.join(eol), eol);
+    const wanted = dict([
+      ...Object.entries(doc),
+      [table, dict([...Object.entries(tables), ...entries])],
+    ]);
+    return sameValue(read(out), wanted) ? out : undefined;
+  } catch {
+    // The caller's one-by-one edit meets the same mistake and reports it.
+    return undefined;
+  }
+}
+
 /**
  * `text` with the table `[<table>.<name>]` set to `value` (an object), or removed when `value` is
  * undefined, written in header form. `table` is one bare key, such as `mcp_servers`. Refuses, with
@@ -206,7 +272,7 @@ export function setTomlTable(
   name: string,
   value: unknown,
 ): TomlTableResult {
-  if (!/^[A-Za-z0-9_-]+$/.test(table)) return { refused: `${table} is not a bare TOML key` };
+  if (!isBareKey(table)) return { refused: `${table} is not a bare TOML key` };
   if (value !== undefined && !isRecord(value))
     return { refused: `${table}.${name} must be a table` };
   const where = `[${table}.${tomlKey(name)}]`;
@@ -256,15 +322,8 @@ export function setTomlTable(
     else spans.push({ ...block });
   }
 
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const body =
-    value === undefined
-      ? ""
-      : loadToml()
-          .stringify(dict([[table, dict([[name, value]])]]))
-          .replace(/\n+$/, "\n")
-          .split("\n")
-          .join(eol);
+  const eol = lineBreakOf(text);
+  const body = value === undefined ? "" : tableBlock(table, name, value, eol);
   let out: string;
   if (spans.length > 0) {
     // The new block goes where the first was; the others go.
@@ -285,25 +344,7 @@ export function setTomlTable(
       out = out.slice(0, start) + (i === 0 ? body : "") + out.slice(end);
     }
   } else if (value === undefined) return { text };
-  else {
-    // After the last table under `table`, else at the end.
-    const last = all
-      .filter((statement) => statement.kind === "header" && startsWith(statement.key, [table]))
-      .at(-1);
-    if (last) {
-      let end = last.end;
-      for (const next of all.slice(all.indexOf(last) + 1)) {
-        if (next.kind === "header") break;
-        if (next.kind === "pair") end = next.end;
-      }
-      const lineBreak = end === text.length && !text.endsWith("\n") ? eol : "";
-      out = text.slice(0, end) + lineBreak + eol + body + text.slice(end);
-    } else {
-      const ended = text === "" || text.endsWith("\n") ? text : text + eol;
-      // A blank line before the new table, unless the file is empty or ends with one.
-      out = ended + (ended === "" || /\n[ \t]*\r?\n$/.test(ended) ? "" : eol) + body;
-    }
-  }
+  else out = insertBlock(text, all, table, body, eol);
 
   let after: Record<string, unknown>;
   try {
@@ -330,7 +371,7 @@ export function manageTomlString(
   enabled: boolean,
   parsed?: Record<string, unknown>,
 ): { text: string; doc: Record<string, unknown> } | { refused: string } {
-  if (!/^[A-Za-z0-9_-]+$/.test(key)) return { refused: "Expected a bare TOML key" };
+  if (!isBareKey(key)) return { refused: "Expected a bare TOML key" };
   const doc = parsed ?? read(text);
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = text.slice(bom.length);
