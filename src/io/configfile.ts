@@ -256,6 +256,28 @@ function insertMember(place: Place, object: Node, key: string | undefined, item:
   return last ? insertAfter(place, last, [[key, item]]) : insertFirst(place, object, key, item);
 }
 
+/** Replaces the value of `member`. */
+function replaceValue(place: Place, member: Node, value: unknown): Edit {
+  const [, { offset, length }] = memberParts(member);
+  return { offset, length, content: block(value, indentAt(place.text, offset), place) };
+}
+
+/**
+ * Removes the lines `member` is on, with its comma and a comment that trails it. Undefined when
+ * it shares them with something else.
+ */
+function removeLines(place: Place, member: Node): Edit | undefined {
+  const { text } = place;
+  if (!startsLine(text, member.offset)) return undefined;
+  const comma = commaAfter(place, member);
+  let stop = skip(place, comma === undefined ? endOf(member) : comma + 1, false);
+  if (stop !== text.length && text[stop] !== "\n" && text[stop] !== "\r") return undefined;
+  if (text[stop] === "\r") stop++;
+  if (text[stop] === "\n") stop++;
+  const first = lineStart(text, member.offset);
+  return { offset: first, length: stop - first, content: "" };
+}
+
 /** Removes `member` from `object`, or an item from a list. */
 function removeMember(place: Place, object: Node, member: Node): Edit[] {
   const { text } = place;
@@ -274,19 +296,12 @@ function removeMember(place: Place, object: Node, member: Node): Edit[] {
     if (/^\s*$/.test(rest))
       return [{ offset: object.offset + 1, length: close - object.offset - 1, content: "" }];
   }
-  if (startsLine(text, start)) {
-    // A member on lines of its own goes with them, and with a comment that trails it.
-    let stop = skip(place, comma === undefined ? end : comma + 1, false);
-    if (stop === text.length || text[stop] === "\n" || text[stop] === "\r") {
-      if (text[stop] === "\r") stop++;
-      if (text[stop] === "\n") stop++;
-      const first = lineStart(text, start);
-      const edits: Edit[] = [{ offset: first, length: stop - first, content: "" }];
-      // The last member: the comma before it goes too.
-      if (comma === undefined && previousComma !== undefined)
-        edits.push({ offset: previousComma, length: 1, content: "" });
-      return edits;
-    }
+  const lines = removeLines(place, member);
+  if (lines) {
+    // The last member: the comma before it goes too.
+    if (comma === undefined && previousComma !== undefined)
+      return [lines, { offset: previousComma, length: 1, content: "" }];
+    return [lines];
   }
   const next = members[index + 1];
   if (next && comma === end && /^\s*$/.test(text.slice(comma + 1, next.offset)))
@@ -368,26 +383,66 @@ function objectAt(root: Node, path: KeyPath): Node | undefined {
 }
 
 /**
- * The run of edits from `edits[start]` on that each add another new key to one object, and that
- * object's last member. Undefined when `edits[start]` adds none, or the object has no member to
- * follow: the first one decides the layout.
+ * The edits of the text for the run from `edits[start]` on whose edits each add, replace or remove
+ * another member of one object, and how many of `edits` they cover. The run stops at an edit whose
+ * place or layout the ones before it could change; undefined when that is the first one.
  */
-function newMembers(root: Node, edits: readonly KeyEdit[], start: number) {
+function placeRun(place: Place, root: Node, edits: readonly KeyEdit[], start: number) {
+  const { text } = place;
   const parent = edits[start]!.path.slice(0, -1);
   const object = objectAt(root, parent);
   const last = object?.children?.at(-1);
   if (!object || !last) return undefined;
-  const keys = new Set((object.children ?? []).map((member) => memberParts(member)[0].value));
-  const entries: NewEntry[] = [];
-  for (let i = start; i < edits.length; i++) {
-    const { path, value, item } = edits[i]!;
-    const key = path[parent.length];
-    if (value === undefined || item !== undefined || path.length !== parent.length + 1) break;
-    if (key === undefined || keys.has(key) || parent.some((name, at) => name !== path[at])) break;
-    keys.add(key);
-    entries.push([key, value]);
+  // Undefined for a key this run can't edit: the text repeats it, or the run already edited it.
+  const members = new Map<string, Node | undefined>();
+  for (const member of object.children ?? []) {
+    const key: string = memberParts(member)[0].value;
+    members.set(key, members.has(key) ? undefined : member);
   }
-  return entries.length > 0 ? { last, entries } : undefined;
+  // The file's layout is the first it uses, so only one set before the object outlives its members.
+  // A removal can also join a lone CR to the LF after it.
+  const steady = /[\r\n][ \t]+\S/.test(text.slice(0, object.offset + 1)) && !/\r(?!\n)/.test(text);
+  const placed: Edit[] = [];
+  const added: NewEntry[] = [];
+  let next = start;
+  for (; next < edits.length; next++) {
+    const { path, value, item } = edits[next]!;
+    const key = path[parent.length];
+    if (key === undefined || item !== undefined || path.length !== parent.length + 1) break;
+    if (parent.some((name, at) => name !== path[at])) break;
+    const member = members.get(key);
+    if (member) {
+      if (!steady || !startsLine(text, member.offset)) break;
+      // The last member's removal takes the comma before it, which another edit may remove too.
+      const edit =
+        value !== undefined
+          ? replaceValue(place, member, value)
+          : member === last
+            ? undefined
+            : removeLines(place, member);
+      if (!edit) break;
+      placed.push(edit);
+    } else {
+      if (members.has(key) || value === undefined) break;
+      added.push([key, value]);
+    }
+    members.set(key, undefined);
+  }
+  if (next === start) return undefined;
+  if (added.length > 0) placed.push(...insertAfter(place, last, added));
+  return { placed, count: next - start };
+}
+
+/** `text` with `edits`, which do not overlap, copied once however many there are. */
+function applyRun(text: string, edits: readonly Edit[]): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (const { offset, length, content } of edits.toSorted((a, b) => a.offset - b.offset)) {
+    parts.push(text.slice(from, offset), content);
+    from = offset + length;
+  }
+  parts.push(text.slice(from));
+  return parts.join("");
 }
 
 /** Applies one edit to the text of `place`, whose tree is `root`. */
@@ -417,8 +472,7 @@ function editOnce(place: Place, root: Node, { path, value, item: index, insert }
     if (last) {
       const { applyEdits } = loadJsonc();
       if (value === undefined) return applyEdits(text, removeMember(place, object, member));
-      const content = block(value, indentAt(text, node.offset), place);
-      return applyEdits(text, [{ offset: node.offset, length: node.length, content }]);
+      return applyEdits(text, [replaceValue(place, member, value)]);
     }
     if (node.type !== "object") {
       if (value === undefined) return text;
@@ -441,12 +495,10 @@ function editConfigText(text: string, edits: readonly KeyEdit[], format: ConfigF
   for (let done = 0; done < edits.length;) {
     const place: Place = { text: out, ...layoutOf(out) };
     // Placed one by one, each would parse the whole file again.
-    const added = newMembers(root, edits, done);
-    out = added
-      ? loadJsonc().applyEdits(out, insertAfter(place, added.last, added.entries))
-      : editOnce(place, root, edits[done]!);
+    const run = placeRun(place, root, edits, done);
+    out = run ? applyRun(out, run.placed) : editOnce(place, root, edits[done]!);
     root = treeOf(out, format);
-    const placed = edits.slice(done, done + (added?.entries.length ?? 1));
+    const placed = edits.slice(done, done + (run?.count ?? 1));
     for (const { path, value, item, insert } of placed)
       expected =
         item === undefined

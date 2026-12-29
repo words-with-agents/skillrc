@@ -302,16 +302,82 @@ describe("editConfigText", () => {
     ).toMatch(/"mcpServers.l" has no item 1$/);
   });
 
-  it("parses the file as often for many new keys as for two", () => {
+  it.each([
+    ["one member per line", `{\n  "mcpServers": {\n    "a": 1,\n    "b": 2,\n    "c": 3\n  }\n}\n`],
+    [
+      "comments and a trailing comma",
+      `{\n  "mcpServers": {\n    // a\n    "a": 1, // one\n    /* b */ "b": 2,\n    "c": 3 /* c */ , // d\n  }\n}`,
+    ],
+    [
+      "CRLF and a byte order mark",
+      `\uFEFF{\r\n\t"mcpServers": {\r\n\t\t"a": 1,\r\n\t\t"b": 2,\r\n\t\t"c": 3\r\n\t}\r\n}`,
+    ],
+    // The first indent or line break of the file is in a member, so an edit of it changes the layout.
+    [
+      "the only indent in the first member",
+      `{"mcpServers": {\n"a": {\n    "x": 1},\n"b": 2,\n  "c": 3\n}}`,
+    ],
+    [
+      "the only CRLF in the first member",
+      `{"mcpServers": { "a": {\r\n"x": 1},\n  "b": 2,\n  "c": 3\n}}`,
+    ],
+    ["members that share a line", `{\n  "mcpServers": {\n    "a": 1, "b": 2,\n    "c": 3 }\n}`],
+    [
+      "a member after another's closing brace",
+      `{\n  "mcpServers": {\n    "a": {\n      "x": 1\n        }, "b": 2,\n    "c": 3\n  }\n}`,
+    ],
+    [
+      "a lone CR before a LF",
+      `{\n  "mcpServers": {\n    "a": 1,\r    "b": 2,\n\n    "c": 3\n  }\n}`,
+    ],
+  ])("replaces, removes and adds keys as one call per edit does: %s", (_layout, text) => {
+    const values = [undefined, 9, { x: { y: [1] } }];
+    const orders = ["abcn", "cban", "bnac", "nbca"];
+    for (const order of orders)
+      for (const first of values)
+        for (const rest of values) {
+          const edits = order.split("").map((name, i) => set(name, i === 0 ? first : rest));
+          const oneByOne = edits.reduce((out, edit) => editConfigText(out, [edit], "jsonc"), text);
+          expect(editConfigText(text, edits, "jsonc")).toBe(oneByOne);
+        }
+  });
+
+  it("refuses the whole call when a key after replaced and removed ones is repeated", () => {
+    const file = join(tempDir(), "config.json");
+    const text = `{\n  "mcpServers": {\n    "a": 1,\n    "b": 2,\n    "s": 3,\n    "s": 4\n  }\n}\n`;
+    writeFileSync(file, text);
+    const result = editConfigFile(places(), file, () => [set("a", 5), set("b"), set("s", 6)]);
+    expect(result.changed).toBe(false);
+    expect(result.error).toMatch(/repeats the key "mcpServers.s"$/);
+    expect(read(file)).toBe(text);
+  });
+
+  it.each<[string, (i: number) => KeyEdit]>([
+    ["new", (i) => set(`new-${i}`, server)],
+    ["replaced", (i) => set(`s-${i}`, { command: "other" })],
+    ["removed", (i) => set(`s-${i}`)],
+    [
+      "mixed",
+      (i) => [set(`new-${i}`, server), set(`s-${i}`, { command: "other" }), set(`s-${i}`)][i % 3]!,
+    ],
+  ])("parses the file as often for many %s keys as for three", (_kind, edit) => {
+    const seeded = editConfigText(
+      claudeJson,
+      Array.from({ length: 60 }, (_, i) => set(`s-${i}`, server)),
+      "json",
+    );
     const parse = vi.spyOn(loadJsonc(), "parseTree");
     const parses = (count: number) => {
       parse.mockClear();
-      const edits = Array.from({ length: count }, (_, i) => set(`s-${i}`, server));
-      editConfigText(claudeJson, edits, "json");
+      editConfigText(
+        seeded,
+        Array.from({ length: count }, (_, i) => edit(i)),
+        "json",
+      );
       return parse.mock.calls.length;
     };
     try {
-      expect(parses(50)).toBe(parses(2));
+      expect(parses(50)).toBe(parses(3));
     } finally {
       parse.mockRestore();
     }
