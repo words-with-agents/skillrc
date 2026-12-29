@@ -2,7 +2,7 @@ import {
   accessSync,
   constants,
   existsSync,
-  mkdtempSync,
+  mkdirSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -12,15 +12,18 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, join, parse, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { dirname, join, parse, resolve } from "node:path";
 import { resolveSource } from "skills";
 import type { Places } from "fleethosts/places";
 import {
   createLinkTargetCache,
   type DesiredLink,
+  dict,
   errorText,
   type Hashes,
   hashDir,
+  type LinkRecord,
   isErrno,
   type LinkTargetCache,
   linkTarget,
@@ -34,9 +37,16 @@ import {
   samePath,
   sameTree,
   type TargetReport,
-  writeJson,
   tildify,
 } from "../../io/index.ts";
+import {
+  forgetMoved,
+  leftOfCopy,
+  removeEmptyDir,
+  removeMovedCopy,
+  settleTargetManifest,
+  writeTargetManifest,
+} from "../../io/linker.ts";
 import { isVendoredKind } from "../plan.ts";
 import { SKIP_LINKED_SKILL_MD, type Run, previewOf, sourceWon } from "./run.ts";
 
@@ -50,30 +60,20 @@ class PartialPruneError extends Error {
 
 /**
  * Deletes the copy at `path` while it still hashes to `hashes`, and says whether it did. The copy
- * is renamed aside whole first, so a folder that refuses leaves it as it was, and a copy that
- * cannot be deleted goes back under its name, where its record still finds it. `staging` gets the
- * name of the folder the copy moves into before it moves, so a run that is stopped halfway leaves
- * a record of where the copy went.
+ * is renamed into the new folder `work` whole first, so a folder that refuses leaves it as it was,
+ * and a copy that cannot be deleted goes back under its name, where its record still finds it.
  */
-function removeFormerCopy(
-  places: Places,
-  path: string,
-  hashes: Hashes,
-  staging: (folder: string) => void,
-): boolean {
-  // A new folder of its own beside the copy: its name is short, whatever the copy's is, and
-  // nothing else can be in it.
-  const work = mkdtempSync(join(dirname(path), ".pruning-"));
+function removeFormerCopy(places: Places, path: string, hashes: Hashes, work: string): boolean {
   const aside = join(work, "copy");
   let intactEntries: string[] | undefined;
   try {
-    staging(basename(work));
+    mkdirSync(work);
     renameSync(path, aside);
     const entries = new Map();
     const same = sameTree(hashDir(places, aside, entries), hashes);
     if (same) {
       intactEntries = [...entries.keys()];
-      rmSync(aside, { recursive: true, force: true });
+      removeMovedCopy(work);
     } else renameSync(aside, path);
     return same;
   } catch (error) {
@@ -95,15 +95,6 @@ function removeFormerCopy(
   } finally {
     // A copy that could not go back stays in it.
     removeEmptyDir(work);
-  }
-}
-
-/** Removes `dir` only while it is empty, so whatever a failed cleanup left in it stays. */
-function removeEmptyDir(dir: string) {
-  try {
-    rmdirSync(dir);
-  } catch {
-    // Not empty (or already gone): there is nothing to clean up.
   }
 }
 
@@ -147,60 +138,96 @@ async function pruneFormerTarget(
     if (!dryRun) recoverRenames(dir, new Set(Object.keys(manifest.links)));
     const changed = (path: string) =>
       `${tildify(path)} changed since ${places.program} made it, so it is not removed`;
-    let forgot = false;
-    for (const [name, record] of Object.entries(manifest.links)) {
+    let forgot = manifest.pruned !== undefined;
+    // Removals an earlier run started: the record names the folder each copy moved into.
+    for (const [name, record] of Object.entries(manifest.pruning ?? {})) {
       const path = join(dir, name);
-      const staged = { now: false };
+      const work = join(dir, record.pruneAside!);
+      const aside = join(work, "copy");
       try {
         const kept = await keep(name);
-        if (kept && !record.pruneAside) continue;
-        // A removal an earlier run started: the record names the folder the copy moved into.
-        if (record.pruneAside) {
-          const work = join(dir, record.pruneAside);
-          const aside = join(work, "copy");
-          if (lstat(aside)) {
-            const left = hashDir(places, aside);
-            const hashes = record.hashes ?? {};
-            const onlyRecorded = Object.entries(left).every(([f, hash]) => hashes[f] === hash);
-            const whole = Object.keys(hashes).every((f) => f in left);
-            if (kept && (!whole || lstat(path))) {
-              // The copy is what the agent falls back on, and it cannot go back as it was.
-              report.errors.push(
-                `${tildify(aside)}: incomplete cleanup, and ${name} is still needed in ${tildify(dir)}; ${whole ? `move it back to ${tildify(path)}` : "check the remaining files"}`,
-              );
-              continue;
-            }
-            if (!kept && onlyRecorded) {
-              // Only files the program made are left, so the removal is finished. Whatever has
-              // the name by now was put there since, and stays.
-              // A dry run counts the record write too, so it fails where the run would.
-              if (dryRun) wouldRemove(aside);
-              else {
-                rmSync(aside, { recursive: true, force: true });
-                removeEmptyDir(work);
-                delete manifest.links[name];
-              }
-              forgot = true;
-              report.removed.push(name);
-              continue;
-            }
-            if (lstat(path)) {
-              report.errors.push(
-                `${tildify(aside)}: incomplete cleanup, and ${tildify(path)} is in the way of putting it back; check and remove the remaining files`,
-              );
-              continue;
-            } else if (dryRun) {
-              if (!kept) report.warnings.push(changed(aside));
-              continue;
-            } else renameSync(aside, path);
-          }
-          if (!dryRun) {
-            removeEmptyDir(work);
-            delete record.pruneAside;
+        const { onlyRecorded, whole } = leftOfCopy(places, aside, record);
+        if (kept && (!whole || lstat(path))) {
+          // The copy is what the agent falls back on, and it cannot go back as it was.
+          report.errors.push(
+            `${tildify(aside)}: incomplete cleanup, and ${name} is still needed in ${tildify(dir)}; ${whole ? `move it back to ${tildify(path)}` : "check the remaining files"}`,
+          );
+        } else if (!kept && onlyRecorded) {
+          // Only files the program made are left, so the removal is finished. Whatever has the
+          // name by now was put there since, and stays.
+          // A dry run counts the record write too, so it fails where the run would.
+          if (dryRun) wouldRemove(aside);
+          else {
+            removeMovedCopy(work);
+            forgetMoved(manifest, name, record.pruneAside!);
           }
           forgot = true;
+          report.removed.push(name);
+        } else if (lstat(path)) {
+          report.errors.push(
+            `${tildify(aside)}: incomplete cleanup, and ${tildify(path)} is in the way of putting it back; check and remove the remaining files`,
+          );
+        } else if (dryRun) {
+          if (!kept) report.warnings.push(changed(aside));
+        } else {
+          renameSync(aside, path);
+          removeEmptyDir(work);
+          forgetMoved(manifest, name, record.pruneAside!);
+          forgot = true;
+          if (kept) {
+            const { pruneAside: _, ...owned } = record;
+            manifest.links[name] = owned;
+          } else report.warnings.push(changed(path));
         }
-        if (kept) continue;
+      } catch (error) {
+        report.errors.push(`${tildify(path)}: ${errorText(error)}`);
+      }
+    }
+    // One write names the folder of every copy, so removing many does not rewrite the record for
+    // each. Only an entry dropped without moving aside needs a write before the next copy moves.
+    // A run stopped between making the folder and naming it left an empty one, which is used again.
+    const folder =
+      readdirSync(dir).find(
+        (name) =>
+          /^\.pruning-[0-9a-f]{16}$/.test(name) &&
+          lstat(join(dir, name))?.isDirectory() &&
+          readdirSync(join(dir, name)).length === 0,
+      ) ?? `.pruning-${randomBytes(8).toString("hex")}`;
+    let planned: ReadonlySet<string> | undefined;
+    let unsaved = true;
+    const staging = () => {
+      if (!unsaved) return;
+      // Before the record names it: copies whose folder is missing are no longer the program's.
+      mkdirSync(join(dir, folder), { recursive: true, mode: 0o700 });
+      planned ??= new Set(
+        Object.keys(manifest.links).filter(
+          (name) => manifest.links[name]!.kind === "copy" && !manifest.pruning?.[name],
+        ),
+      );
+      const links = Object.assign(dict<LinkRecord>(), manifest.links);
+      const pruning = Object.assign(dict<LinkRecord>(), manifest.pruning);
+      for (const name of planned) {
+        const record = links[name];
+        if (!record) continue;
+        pruning[name] = { ...record, pruneAside: `${folder}/${name}` };
+        delete links[name];
+      }
+      const pruned = [...new Set([...(manifest.pruned ?? []), folder])];
+      try {
+        writeTargetManifest(places, dir, { ...manifest, links, pruning, pruned });
+      } catch (error) {
+        removeEmptyDir(join(dir, folder));
+        throw error;
+      }
+      manifest.pruned = pruned;
+      forgot = true;
+      unsaved = false;
+    };
+    for (const [name, record] of Object.entries(manifest.links)) {
+      const path = join(dir, name);
+      try {
+        // An earlier removal of the same name that could not end is reported above.
+        if (manifest.pruning?.[name] || (await keep(name))) continue;
         const current = lstat(path);
         if (current?.isSymbolicLink() && samePath(linkTarget(path), record.target)) {
           if (dryRun) wouldWrite(dir);
@@ -221,30 +248,29 @@ async function pruneFormerTarget(
         ) {
           // Renamed aside whole before anything in it goes: a folder that refuses keeps the copy.
           // The record says where it goes first, so a run stopped halfway is finished by the next.
-          const staging = (folder: string) => {
-            const links = { ...manifest.links, [name]: { ...record, pruneAside: folder } };
-            writeJson(file, { ...manifest, links });
-            record.pruneAside = folder;
-            staged.now = true;
-          };
-          if (dryRun) wouldRemove(path, true);
-          else if (!removeFormerCopy(places, path, record.hashes, staging)) {
+          if (dryRun) {
+            wouldRemove(path, true);
+            report.removed.push(name);
+          } else {
+            staging();
+            if (removeFormerCopy(places, path, record.hashes, join(dir, folder, name))) {
+              report.removed.push(name);
+              delete manifest.links[name];
+              continue;
+            }
             report.warnings.push(changed(path));
-            delete manifest.links[name];
-            forgot = true;
-            continue;
           }
-          report.removed.push(name);
         } else if (current) {
           report.warnings.push(changed(path));
         }
         delete manifest.links[name];
         forgot = true;
+        unsaved = true;
       } catch (error) {
         // The copy is back under its name unless the cleanup is incomplete.
-        if (staged.now && !(error instanceof PartialPruneError)) {
-          delete record.pruneAside;
-          forgot = true;
+        if (error instanceof PartialPruneError) {
+          delete manifest.links[name];
+          (manifest.pruning ??= dict())[name] = { ...record, pruneAside: `${folder}/${name}` };
         }
         report.errors.push(`${tildify(path)}: ${errorText(error)}`);
       }
@@ -252,8 +278,11 @@ async function pruneFormerTarget(
     if (dryRun) {
       if (forgot) wouldWrite(dir);
     } else {
-      if (Object.keys(manifest.links).length === 0) rmSync(file, { force: true });
-      else if (forgot) writeJson(file, manifest);
+      const empty = ![manifest.links, manifest.pruning ?? {}].some(
+        (left) => Object.keys(left).length,
+      );
+      if (manifest.pruned || (forgot && !empty)) settleTargetManifest(places, dir, manifest);
+      if (empty) rmSync(file, { force: true });
     }
   } catch (error) {
     report.errors.push(`${tildify(file)}: ${errorText(error)}`);
