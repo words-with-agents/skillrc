@@ -754,11 +754,18 @@ export function jsonTempWriter(name: string): { owner: string; pid: number } | u
 
 /** Writes JSON through a temporary file, so a crash never leaves half a file. */
 export function writeJson(path: string, value: unknown) {
+  writeJsonAndGetText(path, value);
+}
+
+/** State checkpoints compare the exact text written with the next read. */
+export function writeJsonAndGetText(path: string, value: unknown): string {
   mkdirSync(dirname(path), { recursive: true });
   // Who wrote it, for sweeping after a kill, and a random part, since pids repeat.
   const temp = jsonTemp(path);
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  writeFileSync(temp, text);
   renameSync(temp, path);
+  return text;
 }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>

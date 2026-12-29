@@ -1,7 +1,7 @@
 // state.json: keys named like Object.prototype members survive a save and load (CX7), and the
 // temporary files a write leaves behind go only when no live process may still finish them.
 import { spawn } from "node:child_process";
-import { existsSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { jsonTemp, tempOwner } from "../src/io/fs.ts";
@@ -192,6 +192,38 @@ describe("checkpoints of a sync's state", () => {
     expect(loadState(at).sources).toMatchObject({
       one: { fetchedAt: "now" },
       two: { commit: "merged" },
+    });
+  });
+
+  it("merges in what another command wrote after this run's own save", () => {
+    const { at, file } = running();
+    file.state.sources.one!.commit = "first";
+    file.checkpoint("one");
+    const other = loadState(at);
+    other.sources.two!.commit = "merged";
+    saveState(at, other);
+    file.state.sources.one!.commit = "second";
+    file.save();
+    expect(file.state.sources.two?.commit).toBe("merged");
+    expect(loadState(at).sources).toMatchObject({
+      one: { commit: "second" },
+      two: { commit: "merged" },
+    });
+  });
+
+  it.each<[string, (path: string) => void]>([
+    ["deleted", (path) => rmSync(path)],
+    ["broke", (path) => writeFileSync(path, "{")],
+  ])("writes the whole state again when something %s the file it saved", (_what, damage) => {
+    const { at, file } = running();
+    file.state.sources.one!.commit = "first";
+    file.save();
+    damage(join(at.state, "state.json"));
+    file.state.sources.two!.commit = "second";
+    file.checkpoint("two");
+    expect(loadState(at).sources).toMatchObject({
+      one: { commit: "first" },
+      two: { commit: "second" },
     });
   });
 });

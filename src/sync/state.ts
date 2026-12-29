@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { type Places, placePaths } from "fleethosts/places";
 import {
@@ -13,6 +13,7 @@ import {
   writeJson,
   tildify,
 } from "../io/index.ts";
+import { writeJsonAndGetText } from "../io/fs.ts";
 import {
   type FileKind,
   isFileKind,
@@ -541,6 +542,8 @@ export class StateFile {
   private base: State;
   /** state.json's stamp then, which tells when another writer has replaced the file. */
   private stamp: string;
+  /** The text this run last saved, whose state is `base`; none before its first save. */
+  private saved: string | undefined;
 
   constructor(places: Places, state: State) {
     this.places = places;
@@ -566,12 +569,25 @@ export class StateFile {
       this.save();
   }
 
+  /**
+   * Whether state.json still holds this run's last save, so there is nothing to merge in. Compares
+   * the text, since a write within the clock's resolution of that save can leave the same stamp.
+   */
+  private holdsLastSave() {
+    const file = placePaths(this.places).state();
+    return (
+      this.saved !== undefined && existsSync(file) && readFileSync(file, "utf8") === this.saved
+    );
+  }
+
   save() {
     // State, a source or a skill's record, the source's skills or pending, one skill's record.
-    const next = merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4);
-    saveState(this.places, next);
+    const next = this.holdsLastSave()
+      ? this.state
+      : merged(this.base, this.state, stateOnDisk(this.places) ?? this.base, 4);
+    this.saved = writeJsonAndGetText(placePaths(this.places).state(), next);
     this.stamp = this.stampOnDisk();
-    this.base = JSON.parse(JSON.stringify(next));
+    this.base = JSON.parse(this.saved);
     if (next === this.state) return;
     // In place, so whoever holds `state` sees what was merged in.
     const entries = Object.entries(next);
