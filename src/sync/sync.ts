@@ -320,7 +320,7 @@ async function runSync(
   } finally {
     clearTimeout(watchdog);
     try {
-      await session.prefetch?.finish();
+      await Promise.all([session.prefetch?.finish(), session.prefetchNpm?.finish()]);
     } finally {
       await settled();
       cleanUp();

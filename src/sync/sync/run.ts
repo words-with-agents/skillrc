@@ -19,7 +19,13 @@ import {
 } from "../plan.ts";
 import type { Report } from "../report.ts";
 import { claudePluginName } from "../../definitions/index.ts";
-import { failedResult, prefetchGitSources, type SourceResult, syncSource } from "../sources.ts";
+import {
+  failedResult,
+  prefetchGitSources,
+  prefetchNpmSources,
+  type SourceResult,
+  syncSource,
+} from "../sources.ts";
 import { type FileLink, sourceState, type State, StateFile } from "../state.ts";
 import {
   adoptCopyEdits,
@@ -67,6 +73,7 @@ export interface Session {
   /** What the sync is doing, for the message that says why the watchdog stopped it. */
   doing: string;
   prefetch?: ReturnType<typeof prefetchGitSources>;
+  prefetchNpm?: ReturnType<typeof prefetchNpmSources>;
 }
 
 /** The state of one sync run, which its phases read and fill in. */
@@ -124,6 +131,16 @@ export function adoptEdits(run: Run): boolean {
 const fetchedNow = (run: Run, source: Source) =>
   !run.offline && (run.options.only === undefined || run.options.only === source.id);
 
+/** Why a source is left alone until an interrupted merge in its store is finished. */
+function recoveryError(run: Run, source: Source): string | undefined {
+  try {
+    checkStoreRecovery(run.places, source.id, run.host.command);
+    return undefined;
+  } catch (error) {
+    return errorText(error);
+  }
+}
+
 /** A source that changed kind from a vendored one to a linked one drops its vendored copies. */
 function retireOnKindChange(run: Run, source: Source) {
   const before = run.state.sources[source.id];
@@ -143,6 +160,7 @@ async function fetchSource(
   run: Run,
   source: Source,
   prefetch: NonNullable<Run["prefetch"]>,
+  prefetchNpm: NonNullable<Run["prefetchNpm"]>,
 ): Promise<SourceResult> {
   const ctx = {
     places: run.places,
@@ -154,6 +172,7 @@ async function fetchSource(
     apply: run.options.apply === source.id,
     cacheDir: run.cacheDir,
     fetchGit: prefetch.fetch,
+    fetchNpm: prefetchNpm.fetch,
     storeDir: placePaths(run.places).store(source.id),
     now: run.startedAt,
     fileLinks: run.state.links,
@@ -176,22 +195,30 @@ export async function syncSources(run: Run) {
     run.dryRun,
   );
   run.prefetch = prefetch;
+  const prefetchNpm = prefetchNpmSources(
+    run.places,
+    run.loaded.sources
+      .filter((source) => source.kind === "npm")
+      .filter((source) => fetchedNow(run, source) && recoveryError(run, source) === undefined),
+    run.cacheDir,
+    run.signal,
+  );
+  run.prefetchNpm = prefetchNpm;
   // Edits adopted from file copies and the host's notes are in the state before any source is.
   if (!run.dryRun) run.stateFile.checkpoint();
   for (const source of run.loaded.sources) {
     await yieldToWatchdog();
     run.signal.throwIfAborted();
-    try {
-      checkStoreRecovery(run.places, source.id, run.host.command);
-    } catch (error) {
+    const recovery = recoveryError(run, source);
+    if (recovery !== undefined) {
       run.results.push({
-        ...failedResult(source, errorText(error)),
+        ...failedResult(source, recovery),
         skills: lastLinked(run.state, source.id),
       });
       continue;
     }
     retireOnKindChange(run, source);
-    const result = await fetchSource(run, source, prefetch);
+    const result = await fetchSource(run, source, prefetch, prefetchNpm);
     run.results.push(result);
     // Saved as each changed source is done: a sync stopped later (its time limit, a kill) leaves
     // no copy in the store at a version state.json does not record. Its changes stay due to the
