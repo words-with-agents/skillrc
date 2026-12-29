@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { create } from "tar";
-import { copiedFiles, hashValue, type Places } from "skillrc/io";
+import { copiedFiles, hashValue, linkTargetDir, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -652,12 +652,14 @@ describe("the sync engine under another program's name", () => {
   async function stoppedMidRemoval(moved: boolean | "fresh" = true) {
     const skills = await formerSkills("copy");
     const { former, record } = skills;
-    const staged = join(former, ".pruning-Ab12Cd");
+    const staged = join(former, ".pruning-Ab12Cd", "note");
     if (moved !== "fresh") {
-      mkdirSync(staged);
+      mkdirSync(staged, { recursive: true });
       if (moved) renameSync(join(former, "note"), join(staged, "copy"));
       const manifest = JSON.parse(readFileSync(record, "utf8"));
-      manifest.links.note.pruneAside = ".pruning-Ab12Cd";
+      manifest.pruning = { note: { ...manifest.links.note, pruneAside: ".pruning-Ab12Cd/note" } };
+      manifest.pruned = [".pruning-Ab12Cd"];
+      delete manifest.links.note;
       writeFileSync(record, JSON.stringify(manifest));
     }
     return { ...skills, staged };
@@ -721,6 +723,26 @@ describe("the sync engine under another program's name", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "previews a read-only staged copy when the agent returns",
+    async () => {
+      const { former, staged, record } = await stoppedMidRemoval();
+      const copy = join(staged, "copy");
+      const recorded = readFileSync(record, "utf8");
+      chmodSync(copy, 0o555);
+      try {
+        const preview = linkTargetDir(places, former, [], { dryRun: true });
+        expect(readFileSync(record, "utf8")).toBe(recorded);
+        expect(existsSync(join(copy, "SKILL.md"))).toBe(true);
+        const actual = linkTargetDir(places, former, []);
+        expect(actual.warnings).toEqual([expect.stringContaining("EACCES")]);
+        expect(preview.warnings).toEqual([expect.stringContaining("EACCES")]);
+      } finally {
+        chmodSync(copy, 0o755);
+      }
+    },
+  );
+
   it("puts a moved-aside former copy back while the agent still needs it there", async () => {
     const { former, record, withReplacement: needed, removed } = await stoppedMidRemoval();
     // A folder of the user's own blocks the replacement, so the former copy is the one in use.
@@ -746,7 +768,9 @@ describe("the sync engine under another program's name", () => {
     const report = await sync(places, needed);
     expect(JSON.stringify(report.errors)).toContain("incomplete cleanup");
     expect(existsSync(join(staged, "copy"))).toBe(true);
-    expect(JSON.parse(readFileSync(record, "utf8")).links.note.pruneAside).toBe(".pruning-Ab12Cd");
+    expect(JSON.parse(readFileSync(record, "utf8")).pruning.note.pruneAside).toBe(
+      ".pruning-Ab12Cd/note",
+    );
   });
 
   it("leaves what took the name since, when it finishes a removal a stopped run began", async () => {
@@ -810,7 +834,9 @@ describe("the sync engine under another program's name", () => {
     expect(JSON.stringify(blocked.errors)).toContain("incomplete cleanup");
     expect(readFileSync(join(staged, "copy", "mine.txt"), "utf8")).toBe("mine");
     expect(readFileSync(join(former, "note", "other.txt"), "utf8")).toBe("other");
-    expect(JSON.parse(readFileSync(record, "utf8")).links.note.pruneAside).toBe(".pruning-Ab12Cd");
+    expect(JSON.parse(readFileSync(record, "utf8")).pruning.note.pruneAside).toBe(
+      ".pruning-Ab12Cd/note",
+    );
   });
 
   it("removes a former copy that a run stopped before moving it aside", async () => {
@@ -823,11 +849,7 @@ describe("the sync engine under another program's name", () => {
   });
 
   it("writes where a former copy goes into the record before it moves the copy", async () => {
-    const { former, record, after } = await stoppedMidRemoval(false);
-    rmSync(join(former, ".pruning-Ab12Cd"), { recursive: true });
-    const clean = JSON.parse(readFileSync(record, "utf8"));
-    delete clean.links.note.pruneAside;
-    writeFileSync(record, JSON.stringify(clean));
+    const { former, record, after } = await stoppedMidRemoval("fresh");
 
     const rename = fs.renameSync;
     let seen: string | undefined;

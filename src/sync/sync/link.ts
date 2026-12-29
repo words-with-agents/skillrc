@@ -1,6 +1,4 @@
 import {
-  accessSync,
-  constants,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -45,6 +43,8 @@ import {
   removeEmptyDir,
   removeMovedCopy,
   settleTargetManifest,
+  wouldRemove,
+  wouldWrite,
   writeTargetManifest,
 } from "../../io/linker.ts";
 import { isVendoredKind } from "../plan.ts";
@@ -96,20 +96,6 @@ function removeFormerCopy(places: Places, path: string, hashes: Hashes, work: st
     // A copy that could not go back stays in it.
     removeEmptyDir(work);
   }
-}
-
-/** Throws what a removal in `dir` would: a dry run removes nothing, so it asks the folder instead. */
-const wouldWrite = (dir: string) => accessSync(dir, constants.W_OK | constants.X_OK);
-
-/** Throws what removing the folder `tree` would: each folder in it has to let its entries go. */
-function wouldRemove(tree: string, willRename = false) {
-  wouldWrite(dirname(tree));
-  const walk = (dir: string) => {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    if (entries.length > 0 || (willRename && dir === tree)) wouldWrite(dir);
-    for (const entry of entries) if (entry.isDirectory()) walk(join(dir, entry.name));
-  };
-  walk(tree);
 }
 
 /**
