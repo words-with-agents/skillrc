@@ -169,6 +169,10 @@ export const noSkills = (dir: string): SkillSource => ({
   dispose: async () => {},
 });
 
+/** A team manifest's repository, whose URL is checked and whose redirects are refused. */
+const isTeamGit = (source: GitSource | CloneSource) =>
+  source.kind === "git" && source.via !== undefined;
+
 /** Fetches a git source into the cache under `cacheDir`. */
 export const fetchGitSource = (
   places: Places,
@@ -179,18 +183,25 @@ export const fetchGitSource = (
   fetchClone(places, gitUrl(source.git), source.ref, join(cacheDir, "git"), {
     signal,
     // A team manifest's repository is checked again with the config of the fetch itself.
-    check:
-      source.kind === "git" && source.via !== undefined
-        ? (url, cwd) => teamGitProblem(url, cwd, signal)
-        : undefined,
+    check: isTeamGit(source) ? (url, cwd) => teamGitProblem(url, cwd, signal) : undefined,
   });
 
 const gitSourceKey = (source: GitSource | CloneSource) => cloneKey(gitUrl(source.git), source.ref);
 
 /**
+ * Whether `source` may use what `from` fetched: the same repository and ref, and no team source
+ * takes a fetch that skipped the team check. A checked fetch met no redirect, so any source may.
+ */
+const canReuse = (from: GitSource | CloneSource, source: GitSource | CloneSource) =>
+  gitUrl(from.git) === gitUrl(source.git) &&
+  from.ref === source.ref &&
+  (isTeamGit(from) || !isTeamGit(source));
+
+/**
  * Starts up to four fetches at a time. Sources sharing a cache and fetch policy share a promise.
  * Mixed policies and clone previews use the cache only in source order, so none can replace a
- * checkout while another source is still reading it.
+ * checkout while another source is still reading it. They reuse the last fetch that worked when
+ * `canReuse` allows it; after one that failed, the next source tries again.
  */
 export function prefetchGitSources(
   places: Places,
@@ -216,6 +227,7 @@ export function prefetchGitSources(
 
   const fetches = new Map<string, Promise<CachedClone>>();
   const foreground = new Map<string, Promise<CachedClone>>();
+  const inOrder = new Map<string, { from: GitSource | CloneSource; clone: CachedClone }>();
   const controller = new AbortController();
   const { signal } = controller;
   const jobs: { run: () => Promise<void>; reject: (reason: unknown) => void }[] = [];
@@ -247,20 +259,33 @@ export function prefetchGitSources(
   for (const [key, source] of byCache) {
     if (source) fetches.set(key, enqueue(source, false));
   }
+  const fetchOrRetry = async (
+    source: GitSource | CloneSource,
+    key: string,
+    shared: Promise<CachedClone> | undefined,
+  ) => {
+    try {
+      return await (shared ?? enqueue(source, true));
+    } catch (error) {
+      if (signal.aborted || !(error instanceof GitError) || !hasControllingTerminal()) throw error;
+      const retry = (shared && foreground.get(key)) || fetchGitSource(places, source, cacheDir);
+      if (shared) foreground.set(key, retry);
+      return retry;
+    }
+  };
   return {
     fetch: async (source: GitSource | CloneSource) => {
       signal.throwIfAborted();
       const key = gitSourceKey(source);
       const shared = fetches.get(key);
-      try {
-        return await (shared ?? enqueue(source, true));
-      } catch (error) {
-        if (signal.aborted || !(error instanceof GitError) || !hasControllingTerminal())
-          throw error;
-        const retry = (shared && foreground.get(key)) || fetchGitSource(places, source, cacheDir);
-        if (shared) foreground.set(key, retry);
-        return retry;
-      }
+      if (shared) return fetchOrRetry(source, key, shared);
+      const last = inOrder.get(key);
+      if (last && canReuse(last.from, source)) return last.clone;
+      // The next fetch may replace the checkout this one describes.
+      inOrder.delete(key);
+      const clone = await fetchOrRetry(source, key, undefined);
+      inOrder.set(key, { from: source, clone });
+      return clone;
     },
     async finish() {
       controller.abort();
