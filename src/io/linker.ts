@@ -25,6 +25,7 @@ import {
   isRecord,
   JsonFileError,
   lstat,
+  projectLinks,
   readJson,
   recoverRenames,
   renameFolder,
@@ -334,6 +335,7 @@ export function createLinkTargetCache(copies?: Map<string, TreeSnapshot>): LinkT
 
 /** What linking one folder reads and records as it goes. */
 interface Linking {
+  destination: ReturnType<typeof projectLinks>;
   places: Places;
   dir: string;
   copy: boolean;
@@ -390,7 +392,8 @@ function writeLink(linking: Linking, name: string, link: DesiredLink, replacing:
       if (lstat(path)?.isSymbolicLink()) removeLink(path);
       else rmSync(path, { recursive: true, force: true });
     }
-    const { kind, dropped } = makeLink(places, link, path, copy);
+    const target = copy ? link.target : linking.destination(dir, link.target);
+    const { kind, dropped } = makeLink(places, { ...link, target }, path, copy);
     for (const left of dropped)
       report.warnings.push(
         // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- left.reason is a closed union the DROPPED table covers
@@ -475,7 +478,10 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
           kind: process.platform === "win32" ? "junction" : "symlink",
           source: link.source,
         };
-      if (record) record.source = link.source;
+      if (record) {
+        record.source = link.source;
+        record.target = link.target;
+      }
       return;
     }
     if (record && record.kind !== "copy") writeLink(linking, link.name, link, true);
@@ -598,7 +604,8 @@ export function linkTargetDir(
     copy = false,
     dryRun = false,
     cache,
-  }: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache } = {},
+    project,
+  }: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache; project?: string } = {},
 ): TargetReport {
   const report: TargetReport = {
     dir,
@@ -623,7 +630,17 @@ export function linkTargetDir(
     if (problem) report.warnings.push(`skipped the skill "${link.name}": its name ${problem}`);
     else wanted.set(link.name, link);
   }
-  const linking: Linking = { places, dir, copy, dryRun, report, manifest, wanted, cache };
+  const linking: Linking = {
+    destination: projectLinks(project),
+    places,
+    dir,
+    copy,
+    dryRun,
+    report,
+    manifest,
+    wanted,
+    cache,
+  };
   const previewPaths = renameRecorded(linking);
   for (const link of wanted.values()) {
     try {

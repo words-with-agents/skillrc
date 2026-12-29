@@ -227,6 +227,23 @@ const crypto = () => process.getBuiltinModule("node:crypto");
 
 export { sha256 };
 
+/** Keep links within a project portable when the project moves as a unit. */
+export function projectLinks(project?: string) {
+  const direct = new Map<string, boolean>();
+  return (dir: string, target: string) => {
+    if (
+      !project ||
+      process.platform === "win32" ||
+      !inside(project, dir) ||
+      !inside(project, target)
+    )
+      return target;
+    // A linked parent can make ".." resolve from a different folder.
+    if (!direct.has(dir)) direct.set(dir, realpathSync.native(dir) === resolve(dir));
+    return direct.get(dir) ? relative(dir, target) || "." : target;
+  };
+}
+
 /** Whether `path` is `root` or inside it. */
 export const inside = (root: string, path: string) => {
   const rel = relative(root, path);

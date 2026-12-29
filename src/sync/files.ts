@@ -42,6 +42,7 @@ import {
   type ItemKind,
   type Source,
 } from "./plan.ts";
+import { projectLinks } from "../io/fs.ts";
 import type { FileLink, State } from "./state.ts";
 
 /** An agent an item goes to, and for subagents and commands, its path inside that kind's folder. */
@@ -278,6 +279,7 @@ const hashOf = (path: string) => sha256(readFileSync(path));
 
 /** What one `linkFiles` call carries between its steps. */
 interface LinkRun {
+  destination: ReturnType<typeof projectLinks>;
   places: Places;
   copy: boolean;
   dryRun: boolean;
@@ -343,7 +345,7 @@ function make(run: LinkRun, entry: Desired): { link: FileLink["link"]; hash?: st
   mkdirSync(dirname(entry.path), { recursive: true });
   if (!run.copy)
     try {
-      symlinkSync(entry.file, entry.path, "file");
+      symlinkSync(run.destination(dirname(entry.path), entry.file), entry.path, "file");
       return { link: "symlink" };
     } catch (error) {
       // Windows makes file links only in Developer Mode or for an administrator.
@@ -497,7 +499,8 @@ export function linkFiles(
     copy = false,
     dryRun = false,
     keep = new Set(),
-  }: { copy?: boolean; dryRun?: boolean; keep?: ReadonlySet<string> },
+    project,
+  }: { project?: string; copy?: boolean; dryRun?: boolean; keep?: ReadonlySet<string> },
 ): FileLinksReport {
   const report: FileLinksReport = {
     links: [],
@@ -511,6 +514,7 @@ export function linkFiles(
     errors: [],
   };
   const run: LinkRun = {
+    destination: projectLinks(project),
     places,
     copy,
     dryRun,

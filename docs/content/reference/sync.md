@@ -21,6 +21,8 @@ interface SyncOptions {
 }
 ```
 
+On POSIX, new links between paths under the root plan’s folder use relative paths so skills and files still work after moving the project. Links through a symlinked destination folder or to external sources use absolute paths.
+
 A real sync runs under `<state>/sync.lock`, throws `LockHeldError` while another live sync runs, and saves `<state>/last-run.json`. A dry run takes no lock, never throws `LockHeldError`, and writes only to its scratch cache. With `copy: true`, edits to a copied skill move back to its source on the next sync.
 
 | Option | Effect |
