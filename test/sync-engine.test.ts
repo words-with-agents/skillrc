@@ -2207,6 +2207,81 @@ exec git-upload-pack '${vendor.url}'
   );
 });
 
+describe("a repository named by the root and a team manifest", () => {
+  const names = ["a", "b", "c", "d"];
+  const skillFile = (name: string) => `skills/${name}/SKILL.md`;
+  const skills = (line: string) =>
+    Object.fromEntries(names.map((name) => [skillFile(name), skillMd(name, line)]));
+  const sourcesOf = (url: string, team: string[]) =>
+    names.map((name): GitSource => ({
+      ...vendored(name, url),
+      skills: `skills/${name}`,
+      ...(team.includes(name) ? { via: 0 } : {}),
+    }));
+  const failed = (report: Report) =>
+    report.sources.filter(({ status }) => status === "error").map(({ id }) => id);
+
+  // The transport is a shell script.
+  it.skipIf(process.platform === "win32")(
+    "is fetched once for each policy, and again after a failed fetch",
+    async () => {
+      const vendor = upstream("vendor", skills("one"));
+      const transport = join(root, "transport");
+      const drop = join(root, "drop");
+      const log = join(root, "log");
+      writeFileSync(
+        transport,
+        `#!/bin/sh
+echo fetch >> '${log}'
+if [ -e '${drop}' ]; then rm '${drop}'; exit 1; fi
+exec git-upload-pack '${vendor.url}'
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("GIT_SSH_COMMAND", transport);
+      vi.stubEnv("GIT_SSH_VARIANT", "simple");
+      const run = async (team: string[]) => {
+        write(log, "");
+        const sources = sourcesOf("ssh://git@example.test/vendor", team);
+        const report = await sync(
+          places,
+          host(() => plan(sources)),
+        );
+        const fetches = readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+        return { fetches, failed: failed(report), updated: report.skills.updated };
+      };
+
+      // The root's fetch skipped the team check, so the first team source fetches again.
+      expect(await run(["b", "d"])).toEqual({ fetches: 2, failed: [], updated: [] });
+      vendor.commit(skills("two"));
+      expect(await run(["b", "d"])).toEqual({ fetches: 2, failed: [], updated: names });
+      // A team source's fetch passed it, so it serves every source.
+      vendor.commit(skills("three"));
+      expect(await run(["a", "c"])).toEqual({ fetches: 1, failed: [], updated: names });
+
+      vendor.commit(skills("four"));
+      write(drop, "");
+      expect(await run(["a", "c"])).toEqual({
+        fetches: 3,
+        failed: ["a"],
+        updated: ["b", "c", "d"],
+      });
+      expect(await run(["a", "c"])).toEqual({ fetches: 1, failed: [], updated: ["a"] });
+    },
+  );
+
+  it("never gives a team source what only the root may fetch", async () => {
+    const vendor = upstream("vendor", skills("one"));
+    const sources = sourcesOf(vendor.url, ["b", "d"]);
+    const report = await sync(
+      places,
+      host(() => plan(sources)),
+    );
+    expect(failed(report)).toEqual(["b", "d"]);
+    expect(report.skills.names).toEqual(["a", "c"]);
+  });
+});
+
 it("keeps a changed source's record and due hook when the sync stops before its end", async () => {
   const { file, engine } = threeSources();
   expect((await sync(places, engine)).ok).toBe(true);
