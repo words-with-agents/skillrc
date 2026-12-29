@@ -2056,6 +2056,31 @@ it.each([
 `,
   },
   {
+    name: "a file seeded with a stop hook",
+    seed: { hooks: { stop: [{ command: "default" }] } },
+    before: undefined,
+    after: `{
+  "hooks": {
+    "stop": [
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "a",
+        "toolkitSlot": 0
+      },
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "b",
+        "toolkitSlot": 1
+      },
+      {
+        "command": "default"
+      }
+    ]
+  }
+}
+`,
+  },
+  {
     name: "a file on one line",
     before: `{ "hooks": { "preToolUse": [{ "command": "user" }] } }`,
     after: `{ "hooks": { "preToolUse": [{ "command": "user" }], "stop": [{ "x-hook-owner:toolkit": "defs", "command": "a", "toolkitSlot": 0 }, { "x-hook-owner:toolkit": "defs", "command": "b", "toolkitSlot": 1 }] } }`,

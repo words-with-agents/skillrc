@@ -171,7 +171,7 @@ function planMarked(
 ): HookPlan {
   const { places, ledger, file, agent, prefix } = m;
   const frozen = ctx.defs.frozenHooks[agent];
-  const hooks = root?.hooks;
+  const hooks = (root ?? seed)?.hooks;
   if (hooks !== undefined && !isRecord(hooks))
     return {
       edits: [],
@@ -202,7 +202,8 @@ function planMarked(
         key,
         name,
         event,
-        list: lists[event] ?? [],
+        // On creation, managed hooks go before any defaults in the seed.
+        list: root === undefined ? [] : (lists[event] ?? []),
         have: (owned.get(key) ?? []).map(({ index }) => index),
         want: wantedItems(places, definitions, name, event),
         count: recorded.get(key) ?? 0,
