@@ -39,7 +39,7 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --filter skillrc
       - run: pnpm build
       - run: pnpm dlx pkg-pr-new publish --pnpm --packageManager=pnpm
         env:
