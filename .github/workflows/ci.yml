@@ -47,12 +47,15 @@ jobs:
         run: pnpm check
       # Use the fresh Nuxt manifest from install's nuxt prepare, before the docs build makes it stale.
       - run: pnpm check:doctor
-      - name: Build docs
-        if: github.event_name == 'pull_request'
-        run: pnpm --filter skillrc-docs build
-      # The tests import the built entries by self-reference, so they run after the build.
-      - name: Test
-        run: pnpm test
+      # The tests need the built library, but only Doctor needs to finish before the docs build.
+      - name: Test and build PR docs
+        run: |
+          pnpm test &
+          tests=$!
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            pnpm --filter skillrc-docs build
+          fi
+          wait "$tests"
       # The suite also runs on Node 22.20, the oldest Node the package supports.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
