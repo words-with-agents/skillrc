@@ -119,8 +119,11 @@ export async function withSyncLock<T>(
     } catch (error) {
       if (!(error instanceof LockHeldError)) throw error;
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw new UserError(`${error.message}; try again when it finishes`);
-      await new Promise((done) => setTimeout(done, Math.min(250, Math.ceil(remaining))));
+      if (remaining > 0) {
+        await new Promise((done) => setTimeout(done, Math.min(250, Math.ceil(remaining))));
+        if (performance.now() <= deadline) continue;
+      }
+      throw new UserError(`${error.message}; try again when it finishes`);
     }
   }
   const owner = { active: true, syncing: false };

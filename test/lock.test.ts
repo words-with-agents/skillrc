@@ -271,6 +271,19 @@ describe("waiting for a running sync", () => {
     expect(read(file)).toBe(owner);
   });
 
+  it("rejects a late retry even if the holder has released the lock", async () => {
+    vi.stubEnv("FLEETRC_LOCK_WAIT_MS", "100");
+    vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+    const target = { ...places(), state: scratch() };
+    const file = placePaths(target).lock();
+    writeFileSync(file, lockText());
+    const waiting = withSyncLock(target, "merge", async () => {});
+    // Delay the awaiting continuation until after the holder releases past the deadline.
+    vi.advanceTimersByTime(101);
+    rmSync(file);
+    await expect(waiting).rejects.toThrow("try again when it finishes");
+  });
+
   it("takes over once the process holding the lock exits", async () => {
     const target = { ...places(), state: scratch() };
     const file = placePaths(target).lock();
