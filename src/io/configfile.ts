@@ -220,31 +220,40 @@ function insertFirst(place: Place, object: Node, key: string | undefined, item: 
   return [{ offset: close, length: 0, content: `${eol}${indent}${unit}${entry}${eol}${indent}` }];
 }
 
-/** Adds `item` after `last`, the last member of an object or list. */
-function insertAfter(place: Place, last: Node, key: string | undefined, item: unknown): Edit[] {
+/** An entry to add: a member's key, or undefined for a list item, and its value. */
+type NewEntry = readonly [key: string | undefined, item: unknown];
+
+/** Adds `entries` in order after `last`, the last member of an object or list. */
+function insertAfter(place: Place, last: Node, entries: readonly NewEntry[]): Edit[] {
   const { text, eol } = place;
   const comma = commaAfter(place, last);
   const end = comma === undefined ? endOf(last) : comma + 1;
   if (!startsLine(text, last.offset)) {
-    const entry = entryOf(key, inline(item));
-    return [{ offset: end, length: 0, content: comma === undefined ? `, ${entry}` : ` ${entry},` }];
+    const added = entries.map(([key, item]) => entryOf(key, inline(item))).join(", ");
+    return [{ offset: end, length: 0, content: comma === undefined ? `, ${added}` : ` ${added},` }];
   }
   // On a line of its own, after a comment that trails the last member.
   const indent = indentAt(text, last.offset);
   const at = skip(place, end, false);
-  const entry = `${eol}${indent}${entryOf(key, block(item, indent, place))}${comma === undefined ? "" : ","}`;
-  if (comma !== undefined) return [{ offset: at, length: 0, content: entry }];
-  if (at === end) return [{ offset: end, length: 0, content: `,${entry}` }];
+  const added = entries
+    .map(([key, item]) => `${eol}${indent}${entryOf(key, block(item, indent, place))}`)
+    .join(",");
+  if (comma !== undefined) return [{ offset: at, length: 0, content: `${added},` }];
+  if (at === end) return [{ offset: end, length: 0, content: `,${added}` }];
   return [
     { offset: end, length: 0, content: "," },
-    { offset: at, length: 0, content: entry },
+    { offset: at, length: 0, content: added },
   ];
 }
+
+/** The members of `object` with the key `key`: more than one when the text repeats it. */
+const membersNamed = (object: Node, key: string) =>
+  (object.children ?? []).filter((member) => memberParts(member)[0].value === key);
 
 /** Adds `item` after the last entry of `object`, as member `key`, or of a list when no key. */
 function insertMember(place: Place, object: Node, key: string | undefined, item: unknown): Edit[] {
   const last = object.children?.at(-1);
-  return last ? insertAfter(place, last, key, item) : insertFirst(place, object, key, item);
+  return last ? insertAfter(place, last, [[key, item]]) : insertFirst(place, object, key, item);
 }
 
 /** Removes `member` from `object`, or an item from a list. */
@@ -345,18 +354,48 @@ function editListItem(
   return applyEdits(text, insertMember(place, list, undefined, value));
 }
 
-/** Applies one edit to `text` (no byte order mark), placed as the text around it is laid out. */
-function editOnce(
-  text: string,
-  { path, value, item: index, insert }: KeyEdit,
-  format: ConfigFormat,
-): string {
-  const place: Place = { text, ...layoutOf(text) };
-  let object = treeOf(text, format);
+/** The object at `path` in the tree `root`; undefined when a key is missing, repeated or no object. */
+function objectAt(root: Node, path: KeyPath): Node | undefined {
+  let object = root;
+  for (const key of path) {
+    const [member, repeated] = membersNamed(object, key);
+    if (!member || repeated) return undefined;
+    const [, node] = memberParts(member);
+    if (node.type !== "object") return undefined;
+    object = node;
+  }
+  return object;
+}
+
+/**
+ * The run of edits from `edits[start]` on that each add another new key to one object, and that
+ * object's last member. Undefined when `edits[start]` adds none, or the object has no member to
+ * follow: the first one decides the layout.
+ */
+function newMembers(root: Node, edits: readonly KeyEdit[], start: number) {
+  const parent = edits[start]!.path.slice(0, -1);
+  const object = objectAt(root, parent);
+  const last = object?.children?.at(-1);
+  if (!object || !last) return undefined;
+  const keys = new Set((object.children ?? []).map((member) => memberParts(member)[0].value));
+  const entries: NewEntry[] = [];
+  for (let i = start; i < edits.length; i++) {
+    const { path, value, item } = edits[i]!;
+    const key = path[parent.length];
+    if (value === undefined || item !== undefined || path.length !== parent.length + 1) break;
+    if (key === undefined || keys.has(key) || parent.some((name, at) => name !== path[at])) break;
+    keys.add(key);
+    entries.push([key, value]);
+  }
+  return entries.length > 0 ? { last, entries } : undefined;
+}
+
+/** Applies one edit to the text of `place`, whose tree is `root`. */
+function editOnce(place: Place, root: Node, { path, value, item: index, insert }: KeyEdit): string {
+  const { text } = place;
+  let object = root;
   for (const [i, key] of path.entries()) {
-    const matches = (object.children ?? []).filter(
-      (member) => memberParts(member)[0].value === key,
-    );
+    const matches = membersNamed(object, key);
     const where = JSON.stringify(path.slice(0, i + 1).join("."));
     // Readers disagree on which of a repeated key counts.
     if (matches.length > 1) throw new ConfigEditError(`it repeats the key ${where}`);
@@ -397,15 +436,25 @@ function editOnce(
 function editConfigText(text: string, edits: readonly KeyEdit[], format: ConfigFormat): string {
   let out = withoutBom(text);
   const bom = text.slice(0, text.length - out.length);
-  let expected = parseConfigText(out, format);
-  for (const edit of edits) {
-    out = editOnce(out, edit, format);
-    expected =
-      edit.item === undefined
-        ? withValue(expected, edit.path, edit.value)
-        : withItem(expected, edit.path, edit.item, edit.value, edit.insert);
+  let root = treeOf(out, format);
+  let expected = objectValue(root);
+  for (let done = 0; done < edits.length;) {
+    const place: Place = { text: out, ...layoutOf(out) };
+    // Placed one by one, each would parse the whole file again.
+    const added = newMembers(root, edits, done);
+    out = added
+      ? loadJsonc().applyEdits(out, insertAfter(place, added.last, added.entries))
+      : editOnce(place, root, edits[done]!);
+    root = treeOf(out, format);
+    const placed = edits.slice(done, done + (added?.entries.length ?? 1));
+    for (const { path, value, item, insert } of placed)
+      expected =
+        item === undefined
+          ? withValue(expected, path, value)
+          : withItem(expected, path, item, value, insert);
+    done += placed.length;
   }
-  if (!sameValue(parseConfigText(out, format), expected))
+  if (!sameValue(objectValue(root), expected))
     throw new ConfigEditError("the edit could not be placed in its text");
   return bom + out;
 }

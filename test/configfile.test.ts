@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   editConfigFile,
   type KeyEdit,
@@ -21,6 +21,7 @@ import {
   readConfigFile,
   valueAt,
 } from "../src/io/configfile.ts";
+import { loadJsonc } from "../src/io/jsontext.ts";
 import { places } from "./places.ts";
 
 // The text-level edit and parse are private to the module; these run them through a temp file.
@@ -210,6 +211,110 @@ describe("editConfigText", () => {
     expect(editConfigText(`{"hooks": {"BeforeTool": [1]}}`, [at(1, 2)], "json")).toBe(
       `{"hooks": {"BeforeTool": [1, 2]}}`,
     );
+  });
+
+  it("adds several new keys to one object in order, after its last member", () => {
+    const edits = [set("b", { c: 1 }), set("10", [1]), set("a", "x")];
+    const block = `"b": {\n      "c": 1\n    },\n    "10": [\n      1\n    ],\n    "a": "x"`;
+    // A missing parent and an empty one: the first key opens it.
+    expect(editConfigText(`{}\n`, edits, "json")).toBe(
+      `{\n  "mcpServers": {\n    ${block}\n  }\n}\n`,
+    );
+    expect(editConfigText(`{\n  "mcpServers": {}\n}\n`, edits, "json")).toBe(
+      `{\n  "mcpServers": {\n    ${block}\n  }\n}\n`,
+    );
+    // One line: they go on it.
+    expect(editConfigText(`{"mcpServers": {"m": 1}, "z": 1.0}`, edits, "json")).toBe(
+      `{"mcpServers": {"m": 1, "b": { "c": 1 }, "10": [1], "a": "x"}, "z": 1.0}`,
+    );
+    // After a trailing comment, without and with a trailing comma, which stays.
+    expect(
+      editConfigText(`{\n  "mcpServers": {\n    "m": 1 // m\n    // end\n  }\n}`, edits, "jsonc"),
+    ).toBe(`{\n  "mcpServers": {\n    "m": 1, // m\n    ${block}\n    // end\n  }\n}`);
+    expect(editConfigText(`{\n  "mcpServers": {\n    "m": 1, // m\n  },\n}`, edits, "jsonc")).toBe(
+      `{\n  "mcpServers": {\n    "m": 1, // m\n    ${block},\n  },\n}`,
+    );
+  });
+
+  it.each([
+    [
+      "CRLF, tabs and a byte order mark",
+      `\uFEFF{\r\n\t"mcpServers": {\r\n\t\t"m": 1\r\n\t}\r\n}\r\n`,
+    ],
+    ["lone CR", `{\r  "mcpServers": {\r    "m": 1\r  }\r}`],
+    ["no indentation", `{\n"mcpServers": {\n"m": 1\n}\n}`],
+    ["a comment over lines after the last member", `{"mcpServers": {\n  "m": 1 /* a\n b */ }}`],
+    ["a comment before the comma", `{"mcpServers": {\n  "m": 1 /* a */ , // b\n}}`],
+    ["a trailing comma on one line", `{"mcpServers": { "m": 1, /* c */ }}`],
+    ["only a comment inside", `{\n  "mcpServers": {\n    // none\n  }\n}`],
+  ])("gives the text that one call per edit gives: %s", (_layout, text) => {
+    const edits: KeyEdit[] = [
+      set("a", server),
+      set("b", { c: [] }),
+      // The same key again, then a key inside a new one.
+      set("a", 2),
+      set("c", {}),
+      { path: ["mcpServers", "c", "deep"], value: 1 },
+      { path: ["mcpServers", "c", "next"], value: 2 },
+      // Removals between additions, one of a key just added.
+      set("d", 1),
+      set("m"),
+      set("e", null),
+      set("b"),
+      set("absent"),
+      set("b", 3),
+      // Another object, a list item, and back.
+      { path: ["other", "x"], value: 1 },
+      { path: ["other", "y"], value: 2 },
+      { path: ["mcpServers", "list"], item: 0, value: "i" },
+      set("f", 1),
+      set("g", 1),
+    ];
+    const oneByOne = edits.reduce((out, edit) => editConfigText(out, [edit], "jsonc"), text);
+    expect(editConfigText(text, edits, "jsonc")).toBe(oneByOne);
+  });
+
+  it("refuses the whole call, and leaves the file, when one of several new keys can't be placed", () => {
+    const file = join(tempDir(), "config.json");
+    const refusal = (text: string, edits: KeyEdit[]) => {
+      writeFileSync(file, text);
+      const { changed, error } = editConfigFile(places(), file, () => edits);
+      expect(changed).toBe(false);
+      expect(read(file)).toBe(text);
+      return error;
+    };
+    const added = [set("a", 1), set("b", 2)];
+    expect(refusal(`{"mcpServers": {"m": 1}, "mcpServers": {"m": 1}}`, added)).toMatch(
+      /repeats the key "mcpServers"$/,
+    );
+    expect(refusal(`{"mcpServers": {"s": 1, "s": 2}}`, [...added, set("s", 3)])).toMatch(
+      /repeats the key "mcpServers.s"$/,
+    );
+    expect(refusal(`{"mcpServers": 3}`, added)).toMatch(/"mcpServers" is not an object$/);
+    expect(
+      refusal(`{"mcpServers": {"m": 1}}`, [...added, { path: ["mcpServers", "a", "x"], value: 1 }]),
+    ).toMatch(/"mcpServers.a" is not an object$/);
+    expect(
+      refusal(`{"mcpServers": {"m": 1}}`, [
+        ...added,
+        { path: ["mcpServers", "l"], item: 1, value: 1 },
+      ]),
+    ).toMatch(/"mcpServers.l" has no item 1$/);
+  });
+
+  it("parses the file as often for many new keys as for two", () => {
+    const parse = vi.spyOn(loadJsonc(), "parseTree");
+    const parses = (count: number) => {
+      parse.mockClear();
+      const edits = Array.from({ length: count }, (_, i) => set(`s-${i}`, server));
+      editConfigText(claudeJson, edits, "json");
+      return parse.mock.calls.length;
+    };
+    try {
+      expect(parses(50)).toBe(parses(2));
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("refuses comments in JSON, a repeated key, a non-object on the path, and a non-object root", () => {
