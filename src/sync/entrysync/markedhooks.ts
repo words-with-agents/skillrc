@@ -137,7 +137,13 @@ function listEdits(
   const edits: KeyEdit[] = [];
   for (const [event, { replace, remove, add }] of [...plans].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const path = ["hooks", event];
-    const length = (Object.hasOwn(lists, event) ? lists[event]?.length : undefined) ?? 0;
+    const list = Object.hasOwn(lists, event) ? lists[event] : undefined;
+    // Added one by one, each item of a new event would parse the whole file again.
+    if (!list) {
+      if (add.length > 0) edits.push({ path, value: add.map(({ value }) => value) });
+      continue;
+    }
+    const { length } = list;
     // An event the program empties goes.
     if (length > 0 && remove.size === length && add.length === 0) {
       edits.push({ path });

@@ -2031,6 +2031,91 @@ it.each([
   },
 );
 
+it.each([
+  {
+    name: "a missing file",
+    seed: { version: 1 },
+    before: undefined,
+    after: `{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "a",
+        "toolkitSlot": 0
+      },
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "b",
+        "toolkitSlot": 1
+      }
+    ]
+  }
+}
+`,
+  },
+  {
+    name: "a file on one line",
+    before: `{ "hooks": { "preToolUse": [{ "command": "user" }] } }`,
+    after: `{ "hooks": { "preToolUse": [{ "command": "user" }], "stop": [{ "x-hook-owner:toolkit": "defs", "command": "a", "toolkitSlot": 0 }, { "x-hook-owner:toolkit": "defs", "command": "b", "toolkitSlot": 1 }] } }`,
+  },
+  {
+    name: "a file with comments",
+    before: `{
+  "hooks": {
+    "preToolUse": [{ "command": "user" }], // mine
+  },
+}
+`,
+    after: `{
+  "hooks": {
+    "preToolUse": [{ "command": "user" }], // mine
+    "stop": [
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "a",
+        "toolkitSlot": 0
+      },
+      {
+        "x-hook-owner:toolkit": "defs",
+        "command": "b",
+        "toolkitSlot": 1
+      }
+    ],
+  },
+}
+`,
+  },
+])("adds a new event's hooks in order to $name", async ({ seed, before, after }) => {
+  const folder = join(root, "definitions");
+  const agentHome = join(home, ".cursor");
+  const file = join(agentHome, "hooks.json");
+  const stop = [{ command: "a" }, { command: "b" }];
+  write(join(folder, "hooks.json"), JSON.stringify({ hooks: { stop } }));
+  if (before !== undefined) write(file, before);
+  const current = plan([
+    { ...local("defs", folder), files: { agentHooks: { cursor: "hooks.json" } } },
+  ]);
+  current.root.agents = ["cursor"];
+  const report = await sync(places, {
+    ...host(() => current),
+    targets: async () => [{ dir: target, agents: ["cursor"] }],
+    kinds: {
+      cursor: {
+        home: () => agentHome,
+        agentHooks: { style: "entries", file: () => file, format: "jsonc", seed },
+      },
+    },
+  });
+  expect(report.errors).toEqual([]);
+  expect(report.entries?.added).toEqual([
+    "agentHooks/cursor/defs/stop/0",
+    "agentHooks/cursor/defs/stop/1",
+  ]);
+  expect(readFileSync(file, "utf8")).toBe(after);
+});
+
 it("keeps surviving Codex hook groups unchanged when their source is unavailable", async () => {
   const folder = join(root, "definitions");
   const codexHome = join(home, ".codex");
