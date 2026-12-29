@@ -24,7 +24,7 @@ import {
   UserError,
   valueAt,
 } from "../../io/index.ts";
-import { addTomlTables } from "../../io/tomledit.ts";
+import { setTomlTables } from "../../io/tomledit.ts";
 import { isMcpAgent, mcpEntries, type McpAgent, type McpEntry } from "../../definitions/index.ts";
 import {
   type FileEntry,
@@ -362,50 +362,37 @@ function mergeToml(m: McpMerge) {
   }
 }
 
-/** `text` with every change made at once, when each only adds a server; else undefined. */
-function addServers(
-  text: string,
-  doc: Record<string, unknown>,
-  table: string,
-  decisions: readonly ServerDecision[],
-): string | undefined {
-  const added: [string, unknown][] = [];
-  for (const { name, decision } of decisions) {
-    if (decision.action === "update" || decision.action === "prune") return undefined;
-    if (writes(decision)) added.push([name, decision.value]);
-  }
-  return added.length === 0 ? text : addTomlTables(text, doc, table, added);
-}
-
-/** Each change on its own, so that one refused leaves the others. */
+/** Every change folded into `before`, but for the refused ones, which are reported. */
 function editServers(
   m: McpMerge,
   before: string,
+  doc: Record<string, unknown>,
   table: string,
   decisions: readonly ServerDecision[],
 ) {
-  let text = before;
-  const done: ServerDecision[] = [];
-  for (const { name, decision } of decisions) {
-    if (writes(decision) || decision.action === "prune") {
-      const edited = setTomlTable(
-        m.places,
-        text,
-        table,
-        name,
-        writes(decision) ? decision.value : undefined,
-      );
-      if ("refused" in edited) {
-        m.ledger.report.errors.push(
-          `${tildify(m.file)}: ${m.prefix}${name} was left as it is: ${edited.refused}`,
-        );
-        continue;
-      }
-      text = edited.text;
-    }
-    done.push({ name, decision });
+  const refuse = (name: string, reason: string) =>
+    m.ledger.report.errors.push(
+      `${tildify(m.file)}: ${m.prefix}${name} was left as it is: ${reason}`,
+    );
+  const edits = decisions
+    .filter(({ decision }) => writes(decision) || decision.action === "prune")
+    .map(({ name, decision }) => [name, writes(decision) ? decision.value : undefined] as const);
+  const bulk = setTomlTables(m.places, before, doc, table, edits);
+  if (bulk) {
+    for (const [name, reason] of bulk.refused) refuse(name, reason);
+    return { text: bulk.text, done: decisions.filter(({ name }) => !bulk.refused.has(name)) };
   }
-  return { text, done };
+  // Each change on its own, so that one refused leaves the others.
+  let text = before;
+  const refused = new Set<string>();
+  for (const [name, value] of edits) {
+    const edited = setTomlTable(m.places, text, table, name, value);
+    if ("refused" in edited) {
+      refuse(name, edited.refused);
+      refused.add(name);
+    } else text = edited.text;
+  }
+  return { text, done: decisions.filter(({ name }) => !refused.has(name)) };
 }
 
 function foldIntoToml(m: McpMerge, target: string) {
@@ -424,11 +411,7 @@ function foldIntoToml(m: McpMerge, target: string) {
     name,
     decision: decideServer(m, name, valueAt(doc, [table, name])),
   }));
-  const added = addServers(before, doc, table, decisions);
-  const { text, done } =
-    added === undefined
-      ? editServers(m, before, table, decisions)
-      : { text: added, done: decisions };
+  const { text, done } = editServers(m, before, doc, table, decisions);
   if (text !== before && !dryRun) {
     const mode = snapshot === undefined ? 0o600 : statSync(target).mode & 0o7777;
     if (!replaceIfUnchanged(places, target, snapshot, text, mode)) {

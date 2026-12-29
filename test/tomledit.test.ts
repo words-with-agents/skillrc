@@ -1,6 +1,6 @@
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vite-plus/test";
-import { addTomlTables, read, readTomlTable, setTomlTable } from "../src/io/tomledit.ts";
+import { read, readTomlTable, setTomlTable, setTomlTables } from "../src/io/tomledit.ts";
 import { places } from "./places.ts";
 
 // Shaped like ~/.codex/config.toml: comments, other tables, an array of tables, a multi-line array.
@@ -199,9 +199,20 @@ describe("setTomlTable", () => {
   });
 });
 
-describe("addTomlTables", () => {
-  const add = (text: string, entries: [string, unknown][]) =>
-    addTomlTables(text, read(text), "mcp_servers", entries);
+describe("setTomlTables", () => {
+  const setAll = (text: string, edits: [string, unknown][], table = "mcp_servers") =>
+    setTomlTables(places(), text, read(text), table, edits);
+
+  /** What `setTomlTable` gives when it makes the edits one by one. */
+  const oneByOne = (text: string, edits: [string, unknown][]) => {
+    const refused = new Map<string, string>();
+    for (const [name, value] of edits) {
+      const result = setTomlTable(places(), text, "mcp_servers", name, value);
+      if ("text" in result) text = result.text;
+      else refused.set(name, result.refused);
+    }
+    return { text, refused };
+  };
 
   // Not in the order an object would list them: it puts "2" before "10", and both first.
   const entries: [string, unknown][] = [
@@ -221,18 +232,55 @@ describe("addTomlTables", () => {
     ["CRLF", `model = "o3"\r\n\r\n[mcp_servers.a]\r\ncommand = "a"\r\n# tail\r\n`],
     ["an empty [mcp_servers]", `[mcp_servers]\n\n[tui]\nx = 1\n`],
     ["a server with dotted keys", `[mcp_servers]\nmine.command = "a"`],
-  ])("gives the text of one edit per entry for %s", (_case, text) => {
-    const oneByOne = entries.reduce((out, [name, value]) => set(out, name, value), text);
-    expect(add(text, entries)).toBe(oneByOne);
+  ])("adds, updates and removes as one edit per entry does in %s", (_case, text) => {
+    const added = setAll(text, entries);
+    expect(added).toEqual(oneByOne(text, entries));
+    const mixed: [string, unknown][] = [
+      ["2", undefined],
+      ["mine", { command: "m" }],
+      ["new one", { url: "u" }],
+      ["absent", undefined],
+      ["a", undefined],
+      ["late", github],
+      ["__proto__", undefined],
+      ["github", undefined],
+    ];
+    expect(setAll(added!.text, mixed)).toEqual(oneByOne(added!.text, mixed));
+    const removals = entries.map(([name]): [string, unknown] => [name, undefined]);
+    expect(setAll(added!.text, removals)).toEqual(oneByOne(added!.text, removals));
   });
 
-  it("gives nothing when one edit per entry would refuse any", () => {
+  it("removes blocks that a user's tables, comments and blank lines separate", () => {
+    const text = `\n[mcp_servers.a.env]\nA = "1"\n\n\n[mcp_servers.b]\ncommand = "b"\n\n# note\n\n[mcp_servers.a]\ncommand = "a" # why\n\n[mcp_servers.c]\n\n[tui]\nx = 1\n\n[mcp_servers.b.env]\nB = "1"`;
+    const names = ["a", "b", "c"];
+    for (const first of names)
+      for (const value of [undefined, github]) {
+        const edits = [first, ...names.filter((name) => name !== first)].map(
+          (name, i): [string, unknown] => [name, i === 1 ? value : undefined],
+        );
+        expect(setAll(text, edits)).toEqual(oneByOne(text, edits));
+      }
+  });
+
+  it("refuses only the entries that have no table of their own", () => {
+    const text = `[mcp_servers]\nin = { command = "i" }\ndot.command = "d"\n\n[mcp_servers.a]\ncommand = "a"\n\n[[mcp_servers.list]]\nx = 1\n`;
+    const edits: [string, unknown][] = [
+      ["in", github],
+      ["a", github],
+      ["list", undefined],
+      ["dot", undefined],
+      ["b", github],
+    ];
+    const result = setAll(text, edits);
+    expect(result).toEqual(oneByOne(text, edits));
+    expect([...result!.refused.keys()]).toEqual(["in", "list", "dot"]);
+  });
+
+  it("gives nothing when an entry would not read back as written", () => {
     const fine: [string, unknown] = ["fine", github];
-    expect(add("", [fine, ["lone", { command: "\ud800" }]])).toBeUndefined();
-    expect(add("", [fine, ["text", "str"]])).toBeUndefined();
-    expect(add(codex, [fine, ["github", github]])).toBeUndefined();
-    for (const text of [`mcp_servers = {}\n`, `mcp_servers = 3\n`, `[[mcp_servers]]\nx = 1\n`])
-      expect(add(text, [fine])).toBeUndefined();
-    expect(addTomlTables("", read(""), "a.b", [fine])).toBeUndefined();
+    expect(setAll("", [fine, ["lone", { command: "\ud800" }]])).toBeUndefined();
+    expect(setAll("", [fine, ["text", "str"]])).toBeUndefined();
+    expect(setAll("", [fine, ["null", { command: [null] }]])).toBeUndefined();
+    expect(setAll("", [fine], "a.b")).toBeUndefined();
   });
 });

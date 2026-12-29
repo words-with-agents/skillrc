@@ -171,12 +171,12 @@ export function read(text: string): Record<string, unknown> {
   return dict(Object.entries(doc).map(([k, v]) => [k, copy(v)]));
 }
 
-/** `doc` without `table.name`, and without `table` once that leaves it empty. */
-function without(doc: Record<string, unknown>, table: string, name: string) {
+/** `doc` without the `names` of `table`, and without `table` once that leaves it empty. */
+function without(doc: Record<string, unknown>, table: string, names: ReadonlySet<string>) {
   const out = dict(Object.entries(doc));
   const tables = out[table];
   if (!isRecord(tables)) return out;
-  const rest = dict(Object.entries(tables).filter(([key]) => key !== name));
+  const rest = dict(Object.entries(tables).filter(([key]) => !names.has(key)));
   if (Object.keys(rest).length === 0) delete out[table];
   else out[table] = rest;
   return out;
@@ -195,64 +195,161 @@ export function readTomlTable(text: string, table: string, name: string): unknow
   return tableEntry(read(text), table, name);
 }
 
-const lineBreakOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+/** A statement with the text it covers, so an edit moves no offsets. */
+interface Piece extends Pick<Statement, "kind" | "key" | "array"> {
+  text: string;
+}
+
+const pieces = (text: string): Piece[] =>
+  Array.from(statements(text), ({ kind, key, array, start, end }) => ({
+    kind,
+    key,
+    array,
+    text: text.slice(start, end),
+  }));
+
+const joined = (all: readonly Piece[]) => all.map((piece) => piece.text).join("");
+
+const hasCrlf = (text: string) => text.includes("\r\n");
+
+const isBlank = (piece: Piece | undefined) => piece !== undefined && piece.text.trim() === "";
 
 /** `[<table>.<name>]` in header form, with its subtables. */
 const tableBlock = (table: string, name: string, value: unknown, eol: string) =>
-  loadToml()
-    .stringify(dict([[table, dict([[name, value]])]]))
-    .replace(/\n+$/, "\n")
-    .split("\n")
-    .join(eol);
-
-/** `text` with `block` after the last table under `table`, else at the end. */
-function insertBlock(
-  text: string,
-  all: readonly Statement[],
-  table: string,
-  block: string,
-  eol: string,
-): string {
-  const last = all.findLastIndex(
-    (statement) => statement.kind === "header" && startsWith(statement.key, [table]),
+  pieces(
+    loadToml()
+      .stringify(dict([[table, dict([[name, value]])]]))
+      .replace(/\n+$/, "\n")
+      .split("\n")
+      .join(eol),
   );
-  if (last === -1) {
-    const ended = text === "" || text.endsWith("\n") ? text : text + eol;
-    // A blank line before the new table, unless the file is empty or ends with one.
-    return ended + (ended === "" || /\n[ \t]*\r?\n$/.test(ended) ? "" : eol) + block;
+
+/** Just past the last pair of the table whose header is at `header`: comments after it stay. */
+function tableEnd(all: readonly Piece[], header: number): number {
+  let end = header + 1;
+  for (let i = end; i < all.length && all[i]!.kind !== "header"; i++)
+    if (all[i]!.kind === "pair") end = i + 1;
+  return end;
+}
+
+/** The line break of `all`. `crlf`: the text had `\r\n` before any edit. An edit can only remove the last. */
+const lineBreakOf = (all: readonly Piece[], crlf: boolean) =>
+  crlf && all.some((piece) => hasCrlf(piece.text)) ? "\r\n" : "\n";
+
+/** Adds `[<table>.<name>]`, which `all` lacks, after the last table under `table`, else at the end. */
+function insertTable(all: Piece[], table: string, name: string, value: unknown, crlf: boolean) {
+  const eol = lineBreakOf(all, crlf);
+  const block = tableBlock(table, name, value, eol);
+  const last = all.findLastIndex(
+    (piece) => piece.kind === "header" && startsWith(piece.key, [table]),
+  );
+  const at = last === -1 ? all.length : tableEnd(all, last);
+  const tail = all.at(-1);
+  if (at === all.length && tail && !tail.text.endsWith("\n")) tail.text += eol;
+  // A blank line before the new table, unless the file is empty or ends with one.
+  const spaced = last === -1 && (all.length === 0 || (all.length > 1 && isBlank(tail)));
+  all.splice(at, 0, ...(spaced ? [] : [{ kind: "blank" as const, key: [], text: eol }]), ...block);
+}
+
+/** Sets or removes `[<table>.<name>]` in `all`, or says why not and leaves `all` as it was. */
+function editPieces(
+  places: Places,
+  all: Piece[],
+  table: string,
+  name: string,
+  value: unknown,
+  crlf: boolean,
+): string | undefined {
+  const where = `[${table}.${tomlKey(name)}]`;
+  const entry = [table, name];
+
+  // Where the entry lives: header-form blocks only. Blocks with only blank lines between them, such
+  // as [x] and then [x.env] as the program writes them, are one span: removed whole, they leave the
+  // lines around them as they were.
+  const spans: { start: number; end: number }[] = [];
+  let current: string[] = [];
+  for (let index = 0; index < all.length; index++) {
+    const piece = all[index]!;
+    if (piece.kind === "header") {
+      current = piece.key;
+      // Another table's, which is what most are when a bulk edit walks a long file for each entry.
+      if (current.length > 1 && (current[1] !== name || current[0] !== table)) continue;
+      if (piece.array && startsWith(entry, piece.key))
+        return `${table} or ${where} is an array of tables`;
+      if (!startsWith(piece.key, entry)) continue;
+      const end = tableEnd(all, index);
+      const last = spans.at(-1);
+      if (last && all.slice(last.end, index).every(isBlank)) last.end = end;
+      else spans.push({ start: index, end });
+    } else if (piece.kind === "pair") {
+      // Only a pair of the root or of [<table>] itself can define the entry.
+      if (current.length > 1 || (current.length === 1 && current[0] !== table)) continue;
+      const key = [...current, ...piece.key];
+      if (key.length === 1 && key[0] === table) return `${table} is written inline`;
+      if (!startsWith(key, entry)) continue;
+      return `${where} is written ${key.length === 2 ? "inline" : "with dotted keys"}; ${places.program} edits only a [${table}.<name>] table`;
+    }
   }
-  let { end } = all[last]!;
-  for (const next of all.slice(last + 1)) {
-    if (next.kind === "header") break;
-    if (next.kind === "pair") end = next.end;
+
+  if (spans.length === 0) {
+    if (value !== undefined) insertTable(all, table, name, value, crlf);
+    return undefined;
   }
-  const lineBreak = end === text.length && !text.endsWith("\n") ? eol : "";
-  return text.slice(0, end) + lineBreak + eol + block + text.slice(end);
+  const block = value === undefined ? [] : tableBlock(table, name, value, lineBreakOf(all, crlf));
+  // The new block goes where the first was; the others go.
+  for (const [i, span] of [...spans.entries()].reverse()) {
+    let { start, end } = span;
+    // A removed block takes one blank line with it when one is also before it, or, at the end of
+    // the file, the blank line before it.
+    if (i > 0 || value === undefined) {
+      if (isBlank(all[end]) && (start === 0 || isBlank(all[start - 1]))) end++;
+      else if (end === all.length && isBlank(all[start - 1])) start--;
+    }
+    all.splice(start, end - start, ...(i === 0 ? block : []));
+  }
+  return undefined;
 }
 
 /**
- * `text` with every table of `entries` added in their order, byte for byte as `setTomlTable` adds
- * them one by one, but parsed once. `doc` is `read(text)`. Undefined when the result would not be
- * exactly `doc` plus `entries`; `setTomlTable` then says which entry it refuses, and why.
+ * `text` with every table of `edits` set, or removed when its value is undefined, in their order,
+ * byte for byte as `setTomlTable` edits them one by one, but parsed once. Each name comes once.
+ * `doc` is `read(text)`. `refused` says why an entry was left as it is. Undefined when the result
+ * would not be exactly `doc` with the other edits; `setTomlTable` then says which it refuses.
  */
-export function addTomlTables(
+export function setTomlTables(
+  places: Places,
   text: string,
   doc: Record<string, unknown>,
   table: string,
-  entries: readonly (readonly [name: string, value: unknown])[],
-): string | undefined {
-  const tables = Object.hasOwn(doc, table) ? doc[table] : dict();
-  if (!isBareKey(table) || !isRecord(tables) || !entries.every(([, value]) => isRecord(value)))
+  edits: readonly (readonly [name: string, value: unknown])[],
+): { text: string; refused: Map<string, string> } | undefined {
+  if (!isBareKey(table) || !edits.every(([, value]) => value === undefined || isRecord(value)))
     return undefined;
-  const eol = lineBreakOf(text);
   try {
-    const blocks = entries.map(([name, value]) => tableBlock(table, name, value, eol));
-    const out = insertBlock(text, [...statements(text)], table, blocks.join(eol), eol);
-    const wanted = dict([
-      ...Object.entries(doc),
-      [table, dict([...Object.entries(tables), ...entries])],
-    ]);
-    return sameValue(read(out), wanted) ? out : undefined;
+    const all = pieces(text);
+    const crlf = hasCrlf(text);
+    const refused = new Map<string, string>();
+    // Only how `table` itself is written can refuse a new entry, so one accepted clears the rest.
+    let takesNew = false;
+    for (const [name, value] of edits) {
+      const isNew = value !== undefined && tableEntry(doc, table, name) === undefined;
+      if (isNew && takesNew) {
+        insertTable(all, table, name, value, crlf);
+        continue;
+      }
+      const reason = editPieces(places, all, table, name, value, crlf);
+      if (reason !== undefined) refused.set(name, reason);
+      else if (isNew) takesNew = true;
+    }
+    const made = edits.filter(([name]) => !refused.has(name));
+    if (made.length === 0) return { text, refused };
+    const out = joined(all);
+    const names = new Set(made.map(([name]) => name));
+    const after = read(out);
+    const same =
+      sameValue(without(doc, table, names), without(after, table, names)) &&
+      made.every(([name, value]) => sameValue(tableEntry(after, table, name), value));
+    return same ? { text: out, refused } : undefined;
   } catch {
     // The caller's one-by-one edit meets the same mistake and reports it.
     return undefined;
@@ -277,74 +374,17 @@ export function setTomlTable(
     return { refused: `${table}.${name} must be a table` };
   const where = `[${table}.${tomlKey(name)}]`;
   let before: Record<string, unknown>;
-  let all: Statement[];
+  let all: Piece[];
   try {
     before = read(text);
-    all = [...statements(text)];
+    all = pieces(text);
   } catch (error) {
     return { refused: `it is not TOML ${places.program} can edit: ${errorMessage(error)}` };
   }
-  const entry = [table, name];
-
-  // Where the entry lives: header-form blocks only.
-  const blocks: { start: number; end: number }[] = [];
-  let current: string[] = [];
-  for (const [index, statement] of all.entries()) {
-    if (statement.kind === "header") {
-      current = statement.key;
-      if (statement.array && startsWith(entry, statement.key))
-        return { refused: `${table} or ${where} is an array of tables` };
-      if (!startsWith(statement.key, entry)) continue;
-      // To its last pair: comments and blank lines after that stay, for the table they precede.
-      let end = statement.end;
-      for (const next of all.slice(index + 1)) {
-        if (next.kind === "header") break;
-        if (next.kind === "pair") end = next.end;
-      }
-      blocks.push({ start: statement.start, end });
-    } else if (statement.kind === "pair") {
-      const key = [...current, ...statement.key];
-      if (startsWith(current, entry)) continue;
-      if (key.length === 1 && key[0] === table) return { refused: `${table} is written inline` };
-      if (!startsWith(key, entry)) continue;
-      return {
-        refused: `${where} is written ${key.length === 2 ? "inline" : "with dotted keys"}; ${places.program} edits only a [${table}.<name>] table`,
-      };
-    }
-  }
-
-  // Blocks with only blank lines between them, such as [x] and then [x.env] as the program writes
-  // them, are one span: removed whole, they leave the lines around them as they were.
-  const spans: { start: number; end: number }[] = [];
-  for (const block of blocks) {
-    const last = spans.at(-1);
-    if (last && /^\s*$/.test(text.slice(last.end, block.start))) last.end = block.end;
-    else spans.push({ ...block });
-  }
-
-  const eol = lineBreakOf(text);
-  const body = value === undefined ? "" : tableBlock(table, name, value, eol);
-  let out: string;
-  if (spans.length > 0) {
-    // The new block goes where the first was; the others go.
-    out = text;
-    for (const [i, block] of [...spans.entries()].reverse()) {
-      let { start, end } = block;
-      // A removed block takes one blank line with it when one is also before it, or, at the end of
-      // the file, the blank line before it.
-      if (i > 0 || value === undefined) {
-        const after = all.find((statement) => statement.start === end);
-        const previous = all.find((statement) => statement.end === start);
-        const blank = (statement: Statement) =>
-          statement.kind === "blank" && /^\s*$/.test(text.slice(statement.start, statement.end));
-        if (after && blank(after) && ((previous && blank(previous)) || start === 0))
-          end = after.end;
-        else if (end === text.length && previous && blank(previous)) start = previous.start;
-      }
-      out = out.slice(0, start) + (i === 0 ? body : "") + out.slice(end);
-    }
-  } else if (value === undefined) return { text };
-  else out = insertBlock(text, all, table, body, eol);
+  const refused = editPieces(places, all, table, name, value, hasCrlf(text));
+  if (refused !== undefined) return { refused };
+  const out = joined(all);
+  if (value === undefined && out === text) return { text };
 
   let after: Record<string, unknown>;
   try {
@@ -352,7 +392,8 @@ export function setTomlTable(
   } catch (error) {
     return { refused: `the edited file would not parse: ${errorMessage(error)}` };
   }
-  if (!sameValue(without(before, table, name), without(after, table, name)))
+  const names = new Set([name]);
+  if (!sameValue(without(before, table, names), without(after, table, names)))
     return { refused: `editing ${where} would change other tables, so nothing was written` };
   const written = tableEntry(after, table, name);
   if (value === undefined ? written !== undefined : !sameValue(written, value))

@@ -225,11 +225,22 @@ it("adds the other servers and reports a refused server once", async () => {
   expect(records).toEqual([id("a"), id("c")]);
 });
 
-it("checks all new servers in one reparse", async () => {
+it("checks all changed servers in one reparse", async () => {
   writeFileSync(config, 'model = "o3"\n');
-  define({ a: "a", b: "b", c: "c" });
   const toml = createRequire(import.meta.url)("smol-toml") as typeof SmolToml;
   const parse = vi.spyOn(toml, "parse");
-  expect((await run()).entries.added).toEqual([id("a"), id("b"), id("c")]);
-  expect(parse).toHaveBeenCalledTimes(2);
+  const parses = async (servers: Record<string, string>) => {
+    define(servers);
+    parse.mockClear();
+    const { entries } = await run();
+    expect(parse).toHaveBeenCalledTimes(2);
+    return entries;
+  };
+  expect((await parses({ a: "a", b: "b", c: "c" })).added).toEqual([id("a"), id("b"), id("c")]);
+  expect(await parses({ a: "a2", b: "b2", d: "d" })).toMatchObject({
+    added: [id("d")],
+    updated: [id("a"), id("b")],
+    removed: [id("c")],
+  });
+  expect((await parses({})).removed).toEqual([id("a"), id("b"), id("d")]);
 });
