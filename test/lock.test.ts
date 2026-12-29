@@ -1,6 +1,7 @@
 // The sync lock: who holds it, when it is stale, and that a takeover admits one holder. These came
 // from fleetrc's end-to-end rounds (R7-2, R7-2b, R7-3, CX4) and call the lock directly.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -12,9 +13,11 @@ import {
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { create, type LockHolder, LockHeldError, lockText, takeLock } from "../src/io/lock.ts";
 import { processStartedAt, whereabouts } from "../src/io/process.ts";
+import { withSyncLock } from "../src/sync/sync.ts";
+import { placePaths } from "fleethosts/places";
 import { places, scratch } from "./places.ts";
 
 const isWindows = process.platform === "win32";
@@ -242,5 +245,64 @@ describe("a claim file written without hard links", () => {
     utimesSync(file, old, old);
     takeLock(places(), file, mine, { link: false });
     expect(read(file)).toBe(mine);
+  });
+});
+
+describe("waiting for a running sync", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([0, 100, 501])("limits the wait to %i ms and leaves the holder alone", async (ms) => {
+    vi.stubEnv("FLEETRC_LOCK_WAIT_MS", String(ms));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "performance"] });
+    const target = { ...places(), state: scratch() };
+    const file = placePaths(target).lock();
+    const owner = lockText();
+    writeFileSync(file, owner);
+    const start = Date.now();
+    const waiting = expect(withSyncLock(target, "merge", async () => {})).rejects.toThrow(
+      "try again when it finishes",
+    );
+    await vi.runAllTimersAsync();
+    await waiting;
+    expect(Date.now() - start).toBe(ms);
+    expect(read(file)).toBe(owner);
+  });
+
+  it("rejects a late retry even if the holder has released the lock", async () => {
+    vi.stubEnv("FLEETRC_LOCK_WAIT_MS", "100");
+    vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+    const target = { ...places(), state: scratch() };
+    const file = placePaths(target).lock();
+    writeFileSync(file, lockText());
+    const waiting = withSyncLock(target, "merge", async () => {});
+    // Delay the awaiting continuation until after the holder releases past the deadline.
+    vi.advanceTimersByTime(101);
+    rmSync(file);
+    await expect(waiting).rejects.toThrow("try again when it finishes");
+  });
+
+  it("takes over once the process holding the lock exits", async () => {
+    const target = { ...places(), state: scratch() };
+    const file = placePaths(target).lock();
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"]);
+    try {
+      await once(holder, "spawn");
+      const owner = JSON.stringify({ pid: holder.pid, started: Date.now(), host: hostname() });
+      writeFileSync(file, owner);
+      expect(() => takeLock(target, file, lockText())).toThrow(LockHeldError);
+      expect(read(file)).toBe(owner);
+    } finally {
+      const exited = once(holder, "exit");
+      holder.kill();
+      await exited;
+    }
+    vi.stubEnv("FLEETRC_LOCK_WAIT_MS", "0");
+    await withSyncLock(target, "merge", async () => {
+      expect(JSON.parse(read(file)).pid).toBe(process.pid);
+    });
+    expect(existsSync(file)).toBe(false);
   });
 });

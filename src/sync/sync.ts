@@ -110,19 +110,20 @@ export async function withSyncLock<T>(
   const path = lockPath(places);
   const inherited = commandLocks.getStore();
   if (inherited?.get(path)?.active) return work();
-  const deadline = Date.now() + lockWaitMs(places);
+  const deadline = performance.now() + lockWaitMs(places);
   let lock: ReturnType<typeof acquireLock>;
   for (;;) {
     try {
       lock = acquireLock(places, path, command);
       break;
     } catch (error) {
-      if (!(error instanceof LockHeldError) || Date.now() >= deadline) {
-        if (error instanceof LockHeldError)
-          throw new UserError(`${error.message}; try again when it finishes`);
-        throw error;
+      if (!(error instanceof LockHeldError)) throw error;
+      const remaining = deadline - performance.now();
+      if (remaining > 0) {
+        await new Promise((done) => setTimeout(done, Math.min(250, Math.ceil(remaining))));
+        if (performance.now() <= deadline) continue;
       }
-      await new Promise((done) => setTimeout(done, 250));
+      throw new UserError(`${error.message}; try again when it finishes`);
     }
   }
   const owner = { active: true, syncing: false };
