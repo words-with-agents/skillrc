@@ -15,6 +15,7 @@ import {
   lstat,
   readConfigFile,
   readText,
+  readToml,
   readTomlTable,
   replaceIfUnchanged,
   sameValue,
@@ -365,8 +366,9 @@ function foldIntoToml(m: McpMerge, target: string) {
   const snapshot = readText(target);
   const before = snapshot ?? "";
   const table = tomlTable(m.cell);
+  let doc: Record<string, unknown>;
   try {
-    readTomlTable(before, table, "");
+    doc = readToml(before);
   } catch (error) {
     ledger.report.errors.push(`${tildify(file)} is not valid TOML: ${errorMessage(error)}`);
     return;
@@ -374,7 +376,7 @@ function foldIntoToml(m: McpMerge, target: string) {
   let text = before;
   const done: ServerDecision[] = [];
   for (const name of m.names) {
-    const decision = decideServer(m, name, readTomlTable(before, table, name));
+    const decision = decideServer(m, name, valueAt(doc, [table, name]));
     if (writes(decision) || decision.action === "prune") {
       const edited = setTomlTable(
         places,
