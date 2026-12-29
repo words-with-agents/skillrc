@@ -52,12 +52,21 @@ export interface LinkRecord {
   hashes?: Hashes;
   /** For copies: the folder links in the skill were followed into (see `DesiredLink`). */
   root?: string;
+  /**
+   * For copies in `pruning`: the folder in this one that the copy moves into, as `copy`, to be
+   * deleted. An empty `removed` takes its place once it is gone, until the record forgets the copy.
+   */
   pruneAside?: string;
 }
 
 export interface TargetManifest {
   version: 1;
+  /** What the program made and may change or remove, by name. */
   links: Record<string, LinkRecord>;
+  /** Copies that moved aside: whatever has the name now is not the program's. */
+  pruning?: Record<string, LinkRecord>;
+  /** Folders copies moved into, to clear once the record no longer names what they held. */
+  pruned?: string[];
 }
 
 export interface DesiredLink {
@@ -83,6 +92,117 @@ export interface TargetReport {
   errors: string[];
 }
 
+/** The folder directly inside the target that contains `pruneAside`. */
+const pruneFolder = (pruneAside: string) => pruneAside.split("/")[0]!;
+
+/** Whether what is left of a copy moved aside is only what the program made, and all of it. */
+export function leftOfCopy(places: Places, aside: string, { hashes = {} }: LinkRecord) {
+  const left = hashDir(places, aside);
+  return {
+    onlyRecorded: Object.entries(left).every(([file, hash]) => hashes[file] === hash),
+    whole: Object.keys(hashes).every((file) => file in left),
+  };
+}
+
+/** Throws what a removal in `dir` would: a dry run removes nothing, so it asks the folder instead. */
+export const wouldWrite = (dir: string) => accessSync(dir, constants.W_OK | constants.X_OK);
+
+/** Throws what removing the folder `tree` would: each folder in it has to let its entries go. */
+export function wouldRemove(tree: string, willRename = false) {
+  wouldWrite(dirname(tree));
+  const walk = (dir: string) => {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    if (entries.length > 0 || (willRename && dir === tree)) wouldWrite(dir);
+    for (const entry of entries) if (entry.isDirectory()) walk(join(dir, entry.name));
+  };
+  walk(tree);
+}
+
+/** Deletes the copy moved aside into `work`, and leaves an empty `removed` there to say so. */
+export function removeMovedCopy(work: string) {
+  const aside = join(work, "copy");
+  for (const name of readdirSync(aside))
+    rmSync(join(aside, name), { recursive: true, force: true });
+  renameSync(aside, join(work, "removed"));
+}
+
+/** Removes `dir` only while it is empty, so whatever a failed cleanup left in it stays. */
+export function removeEmptyDir(dir: string) {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Not empty (or already gone): there is nothing to clean up.
+  }
+}
+
+/** Forgets a copy whose removal ended; its folder is cleared after the record is written. */
+export function forgetMoved(manifest: TargetManifest, name: string, pruneAside: string) {
+  delete manifest.pruning?.[name];
+  manifest.pruned = [...new Set([...(manifest.pruned ?? []), pruneFolder(pruneAside)])];
+}
+
+/** Writes the record, then clears the folders of the copies it no longer names. */
+export function writeTargetManifest(places: Places, dir: string, manifest: TargetManifest) {
+  const file = join(dir, recordFile(places));
+  writeJson(file, manifest);
+  if (!manifest.pruned) return;
+  const used = new Set(
+    Object.values(manifest.pruning ?? {}).map(({ pruneAside = "" }) => pruneFolder(pruneAside)),
+  );
+  for (const name of manifest.pruned) {
+    const folder = join(dir, name);
+    for (const child of lstat(folder)?.isDirectory() ? readdirSync(folder) : []) {
+      if (!lstat(join(folder, child))?.isDirectory()) continue;
+      removeEmptyDir(join(folder, child, "removed"));
+      removeEmptyDir(join(folder, child));
+    }
+    if (!used.has(name)) removeEmptyDir(folder);
+  }
+}
+
+/** Writes the record and stops naming the folders it cleared. */
+export function settleTargetManifest(places: Places, dir: string, manifest: TargetManifest) {
+  writeTargetManifest(places, dir, manifest);
+  if (!manifest.pruned) return;
+  delete manifest.pruned;
+  if (Object.keys(manifest.pruning ?? {}).length === 0) delete manifest.pruning;
+  writeJson(join(dir, recordFile(places)), manifest);
+}
+
+/** Sorts the copies a removal named by where a stopped run left each one. */
+function resolvePruning(
+  dir: string,
+  manifest: TargetManifest,
+  named: Record<string, LinkRecord>,
+  warnings: string[],
+) {
+  for (const [name, record] of Object.entries(named)) {
+    const { pruneAside, ...owned } = record;
+    if (pruneAside === undefined) continue;
+    const work = join(dir, pruneAside);
+    // A folder replaced by a link after a stopped run no longer belongs to this cleanup.
+    const folder = lstat(join(dir, pruneFolder(pruneAside)));
+    if (
+      (folder && !folder.isDirectory()) ||
+      [work, join(work, "copy")].some((path) => {
+        const entry = lstat(path);
+        return entry && !entry.isDirectory();
+      })
+    ) {
+      warnings.push(`${tildify(work)}: cleanup folder was replaced, so it was left alone`);
+      continue;
+    }
+    if (lstat(join(work, "copy"))) {
+      (manifest.pruning ??= dict())[name] = record;
+      continue;
+    }
+    forgetMoved(manifest, name, pruneAside);
+    // Without the folder nothing says the copy never moved, so what has the name is left alone.
+    const moved = lstat(join(work, "removed")) || !folder;
+    if (!moved && !Object.hasOwn(manifest.links, name)) manifest.links[name] = owned;
+  }
+}
+
 /**
  * The links the program made in `dir`. A record that does not parse reads as empty, with a
  * warning: links it can't prove it made are then never pruned, only re-recorded when they point
@@ -106,19 +226,32 @@ export function readTargetManifest(
   }
   if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.links))
     return { version: 1, links: dict() };
+  const manifest: TargetManifest = { version: 1, links: readLinks(raw.links) };
+  if (Array.isArray(raw.pruned)) {
+    const pruned = raw.pruned.filter((name) => typeof name === "string" && PRUNE_FOLDER.test(name));
+    if (pruned.length > 0) manifest.pruned = pruned;
+  }
+  if (isRecord(raw.pruning)) resolvePruning(dir, manifest, readLinks(raw.pruning, true), warnings);
+  return manifest;
+}
+
+const PRUNE_FOLDER = /^\.pruning-[a-zA-Z0-9]+$/;
+
+function readLinks(raw: Record<string, unknown>, pruning = false): Record<string, LinkRecord> {
   const links = dict<LinkRecord>();
-  for (const [name, record] of Object.entries(raw.links)) {
+  for (const [name, record] of Object.entries(raw)) {
     if (!isRecord(record) || typeof record.target !== "string" || typeof record.source !== "string")
       continue;
     // A record is only trusted to name a folder directly inside this one.
-    if (segmentProblem(name)) continue;
+    if (segmentProblem(name) || pruning !== Object.hasOwn(record, "pruneAside")) continue;
     const kind = record.kind === "junction" || record.kind === "copy" ? record.kind : "symlink";
     links[name] = {
       target: record.target,
       kind,
       source: record.source,
       ...(typeof record.pruneAside === "string" &&
-      /^\.pruning-[a-zA-Z0-9]+$/.test(record.pruneAside)
+      PRUNE_FOLDER.test(pruneFolder(record.pruneAside)) &&
+      record.pruneAside === `${pruneFolder(record.pruneAside)}/${name}`
         ? { pruneAside: record.pruneAside }
         : {}),
       ...(typeof record.root === "string" ? { root: record.root } : {}),
@@ -129,7 +262,7 @@ export function readTargetManifest(
         : {}),
     };
   }
-  return { version: 1, links };
+  return links;
 }
 
 const stripLongPrefix = (path: string) => path.replace(/^\\\\\?\\/, "");
@@ -425,6 +558,35 @@ function pruneUnwanted(linking: Linking) {
 }
 
 /**
+ * Deletes what a stopped removal left of its copies, now that the folder is linked into again. One
+ * that holds anything the program did not make stays, and so does one whose skill is missing.
+ */
+function finishPruning({ places, dir, dryRun, report, manifest, wanted }: Linking) {
+  if (!manifest.pruning) return;
+  const created = dryRun ? new Set(report.created) : undefined;
+  for (const [name, record] of Object.entries(manifest.pruning)) {
+    const work = join(dir, record.pruneAside!);
+    const aside = join(work, "copy");
+    try {
+      if (!leftOfCopy(places, aside, record).onlyRecorded)
+        report.warnings.push(
+          `${tildify(aside)}: incomplete cleanup, and it holds files ${places.program} did not make; check and remove the remaining files`,
+        );
+      else if (!wanted.has(name) || created?.has(name) || lstat(join(dir, name))) {
+        if (dryRun) {
+          wouldRemove(aside);
+          continue;
+        }
+        removeMovedCopy(work);
+        forgetMoved(manifest, name, record.pruneAside!);
+      }
+    } catch (error) {
+      report.warnings.push(`${tildify(aside)}: ${errorText(error)}`);
+    }
+  }
+}
+
+/**
  * Makes each folder hold exactly one link per desired skill. Only links recorded in the folder's
  * manifest are replaced or pruned; hand-made folders and foreign links stay, with a warning.
  */
@@ -471,8 +633,9 @@ export function linkTargetDir(
     }
   }
   pruneUnwanted(linking);
+  finishPruning(linking);
   try {
-    if (!dryRun && existsSync(dir)) writeJson(join(dir, recordFile(places)), manifest);
+    if (!dryRun && existsSync(dir)) settleTargetManifest(places, dir, manifest);
   } catch (error) {
     failed(linking, recordFile(places), error);
   }

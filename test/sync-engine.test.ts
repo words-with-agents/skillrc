@@ -1,6 +1,6 @@
 // The sync engine on its own, through its barrel: a hand-built Plan and a SyncHost of a program
 // that is not fleetrc. Every folder it touches, HOME and git's config included, is a temp one.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, {
   chmodSync,
@@ -18,10 +18,10 @@ import fs, {
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { create } from "tar";
-import { copiedFiles, hashValue, type Places } from "skillrc/io";
+import { copiedFiles, hashValue, linkTargetDir, type Places } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -561,7 +561,7 @@ describe("the sync engine under another program's name", () => {
       // Wherever the copy is: under its name, or where a run that deleted part of it left the rest.
       const assets = () => {
         const work = readdirSync(former).find((name) => name.startsWith(".pruning-"));
-        return join(former, ...(work ? [work, "copy"] : ["note"]), "assets");
+        return join(former, ...(work ? [work, "note", "copy"] : ["note"]), "assets");
       };
       chmodSync(assets(), 0o555);
       try {
@@ -612,9 +612,9 @@ describe("the sync engine under another program's name", () => {
     const remove = fs.rmSync;
     let failed = false;
     vi.spyOn(fs, "rmSync").mockImplementation((path, options) => {
-      if (!failed && typeof path === "string" && path.endsWith(join("", "copy"))) {
+      if (!failed && typeof path === "string" && basename(dirname(path)) === "copy") {
         failed = true;
-        if (partial) remove(join(path, "SKILL.md"));
+        if (partial) remove(join(dirname(path), "SKILL.md"));
         throw Object.assign(new Error("EACCES: permission denied, rm"), { code: "EACCES" });
       }
       remove(path, options);
@@ -627,7 +627,9 @@ describe("the sync engine under another program's name", () => {
       if (partial) {
         const work = readdirSync(former).find((name) => name.startsWith(".pruning-"))!;
         expect(existsSync(join(former, "note"))).toBe(false);
-        expect(readFileSync(join(former, work, "copy", "keep.txt"), "utf8")).toBe("remainder");
+        expect(readFileSync(join(former, work, "note", "copy", "keep.txt"), "utf8")).toBe(
+          "remainder",
+        );
         expect(JSON.stringify(denied.errors)).toContain(work);
       } else {
         expect(readdirSync(former).sort()).toEqual([".toolkit-manifest.json", "note"]);
@@ -650,12 +652,14 @@ describe("the sync engine under another program's name", () => {
   async function stoppedMidRemoval(moved: boolean | "fresh" = true) {
     const skills = await formerSkills("copy");
     const { former, record } = skills;
-    const staged = join(former, ".pruning-Ab12Cd");
+    const staged = join(former, ".pruning-Ab12Cd", "note");
     if (moved !== "fresh") {
-      mkdirSync(staged);
+      mkdirSync(staged, { recursive: true });
       if (moved) renameSync(join(former, "note"), join(staged, "copy"));
       const manifest = JSON.parse(readFileSync(record, "utf8"));
-      manifest.links.note.pruneAside = ".pruning-Ab12Cd";
+      manifest.pruning = { note: { ...manifest.links.note, pruneAside: ".pruning-Ab12Cd/note" } };
+      manifest.pruned = [".pruning-Ab12Cd"];
+      delete manifest.links.note;
       writeFileSync(record, JSON.stringify(manifest));
     }
     return { ...skills, staged };
@@ -719,6 +723,26 @@ describe("the sync engine under another program's name", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "previews a read-only staged copy when the agent returns",
+    async () => {
+      const { former, staged, record } = await stoppedMidRemoval();
+      const copy = join(staged, "copy");
+      const recorded = readFileSync(record, "utf8");
+      chmodSync(copy, 0o555);
+      try {
+        const preview = linkTargetDir(places, former, [], { dryRun: true });
+        expect(readFileSync(record, "utf8")).toBe(recorded);
+        expect(existsSync(join(copy, "SKILL.md"))).toBe(true);
+        const actual = linkTargetDir(places, former, []);
+        expect(actual.warnings).toEqual([expect.stringContaining("EACCES")]);
+        expect(preview.warnings).toEqual([expect.stringContaining("EACCES")]);
+      } finally {
+        chmodSync(copy, 0o755);
+      }
+    },
+  );
+
   it("puts a moved-aside former copy back while the agent still needs it there", async () => {
     const { former, record, withReplacement: needed, removed } = await stoppedMidRemoval();
     // A folder of the user's own blocks the replacement, so the former copy is the one in use.
@@ -744,7 +768,9 @@ describe("the sync engine under another program's name", () => {
     const report = await sync(places, needed);
     expect(JSON.stringify(report.errors)).toContain("incomplete cleanup");
     expect(existsSync(join(staged, "copy"))).toBe(true);
-    expect(JSON.parse(readFileSync(record, "utf8")).links.note.pruneAside).toBe(".pruning-Ab12Cd");
+    expect(JSON.parse(readFileSync(record, "utf8")).pruning.note.pruneAside).toBe(
+      ".pruning-Ab12Cd/note",
+    );
   });
 
   it("leaves what took the name since, when it finishes a removal a stopped run began", async () => {
@@ -757,6 +783,16 @@ describe("the sync engine under another program's name", () => {
     expect(removed(finished)).toEqual(["note"]);
     expect(readdirSync(former)).toEqual(["note"]);
     expect(readFileSync(join(former, "note", "SKILL.md"), "utf8")).toContain("note body");
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a replaced cleanup folder alone", async () => {
+    const { staged, after, removed } = await stoppedMidRemoval();
+    const outside = join(root, "outside");
+    renameSync(staged, outside);
+    symlinkSync(outside, staged);
+    const finished = await sync(places, after);
+    expect(removed(finished)).toEqual([]);
+    expect(readFileSync(join(outside, "copy", "SKILL.md"), "utf8")).toContain("note body");
   });
 
   it("finishes removing a former copy that a stopped run left moved aside", async () => {
@@ -798,7 +834,9 @@ describe("the sync engine under another program's name", () => {
     expect(JSON.stringify(blocked.errors)).toContain("incomplete cleanup");
     expect(readFileSync(join(staged, "copy", "mine.txt"), "utf8")).toBe("mine");
     expect(readFileSync(join(former, "note", "other.txt"), "utf8")).toBe("other");
-    expect(JSON.parse(readFileSync(record, "utf8")).links.note.pruneAside).toBe(".pruning-Ab12Cd");
+    expect(JSON.parse(readFileSync(record, "utf8")).pruning.note.pruneAside).toBe(
+      ".pruning-Ab12Cd/note",
+    );
   });
 
   it("removes a former copy that a run stopped before moving it aside", async () => {
@@ -811,17 +849,13 @@ describe("the sync engine under another program's name", () => {
   });
 
   it("writes where a former copy goes into the record before it moves the copy", async () => {
-    const { former, record, after } = await stoppedMidRemoval(false);
-    rmSync(join(former, ".pruning-Ab12Cd"), { recursive: true });
-    const clean = JSON.parse(readFileSync(record, "utf8"));
-    delete clean.links.note.pruneAside;
-    writeFileSync(record, JSON.stringify(clean));
+    const { former, record, after } = await stoppedMidRemoval("fresh");
 
     const rename = fs.renameSync;
     let seen: string | undefined;
     vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (typeof to === "string" && to.endsWith(join("", "copy")))
-        seen = JSON.parse(readFileSync(record, "utf8")).links.note.pruneAside;
+        seen = JSON.parse(readFileSync(record, "utf8")).pruning.note.pruneAside;
       rename(from, to);
     });
     syncBuiltinESMExports();
@@ -831,7 +865,200 @@ describe("the sync engine under another program's name", () => {
       vi.restoreAllMocks();
       syncBuiltinESMExports();
     }
-    expect(seen).toMatch(/^\.pruning-[a-zA-Z0-9]+$/);
+    expect(seen).toMatch(/^\.pruning-[a-zA-Z0-9]+\/note$/);
+    expect(readdirSync(former)).toEqual([]);
+  });
+
+  /** Prunes `former` in a process that is killed before its `step`th change there, if it has that many. */
+  function killedAt(step: number, former: string): boolean {
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const [step, former, places, plan, home] = JSON.parse(process.argv[1]);
+      let left = step;
+      for (const name of ["mkdirSync", "mkdtempSync", "renameSync", "rmSync", "rmdirSync", "writeFileSync"]) {
+        const real = fs[name];
+        fs[name] = (path, ...rest) => {
+          if (String(path).startsWith(former) && --left === 0) process.kill(process.pid, "SIGKILL");
+          return real(path, ...rest);
+        };
+      }
+      syncBuiltinESMExports();
+      const { sync } = await import(${JSON.stringify(import.meta.resolve("skillrc/sync"))});
+      const report = await sync(places, {
+        load: async () => ({ plan, name: plan.root.file }),
+        targets: async () => [],
+        formerTargets: () => [former],
+        kinds: { fake: { home: () => home } },
+        command: "toolkit",
+        version: "9.9.9",
+      });
+      if (!report.ok) throw new Error(JSON.stringify(report.errors));
+    `;
+    const args = [step, former, places, plan([local("mine", join(root, "mine"))]), home];
+    const child = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", script, JSON.stringify(args)],
+      { encoding: "utf8" },
+    );
+    if (child.signal !== "SIGKILL") expect(child.status, child.stderr).toBe(0);
+    return child.signal === "SIGKILL";
+  }
+
+  const killed = {
+    "first/SKILL.md": skillMd("first", "first body"),
+    "first/ref/guide.txt": "guide",
+    "second/SKILL.md": skillMd("second", "second body"),
+    "third/SKILL.md": skillMd("third", "third body"),
+  };
+
+  it.skipIf(process.platform === "win32").each(["dropped", "back", "needed"])(
+    "keeps a skill recreated after a kill at any step, with its agent %s",
+    async (agent) => {
+      let recreatedAfter = 0;
+      const skills = join(root, "mine", "skills");
+      for (let step = 1; ; step++) {
+        const { former, record, after, withReplacement } = await formerSkills(
+          "copy",
+          killed,
+          join(root, `former-${step}`),
+        );
+        const back = {
+          ...after,
+          formerTargets: () => [],
+          targets: async () => [{ dir: former, agents: ["fake"] }],
+        };
+        write(join(former, "third", "SKILL.md"), "my edit");
+        if (!killedAt(step, former)) break;
+        const recreated = ["first", "second"].filter((name) => !existsSync(join(former, name)));
+        // The same files again, put there by hand: nothing but the record tells them apart.
+        for (const name of recreated)
+          fs.cpSync(join(skills, name), join(former, name), { recursive: true });
+        recreatedAfter += recreated.length;
+        const survive = (run: string) => {
+          for (const [file, text] of Object.entries(killed))
+            if (recreated.includes(file.split("/")[0]!))
+              expect(readFileSync(join(former, file), "utf8"), `${run}, step ${step}`).toBe(text);
+        };
+        if (agent === "needed")
+          for (const name of ["first", "second", "third"])
+            mkdirSync(join(target, name), { recursive: true });
+        if (agent === "back") {
+          // An owned copy would follow its source.
+          write(join(skills, "first", "SKILL.md"), skillMd("first", "changed upstream"));
+          write(join(skills, "second", "SKILL.md"), skillMd("second", "changed upstream"));
+          rmSync(join(former, "third"), { recursive: true });
+        }
+        const next = { dropped: after, back, needed: withReplacement }[agent]!;
+        for (const run of ["resumed", "again"]) {
+          await sync(places, next, { copy: agent === "back" });
+          survive(run);
+          for (const name of ["first", "second"])
+            if (agent !== "dropped") expect(existsSync(join(former, name, "SKILL.md"))).toBe(true);
+        }
+        if (agent === "needed") rmSync(target, { recursive: true });
+        const ended = await sync(places, after);
+        // Its links would be usable replacements in the next step.
+        rmSync(target, { recursive: true, force: true });
+        expect(ended.ok, `step ${step}: ${JSON.stringify(ended.errors)}`).toBe(true);
+        survive("dropped again");
+        const left = readdirSync(former).filter((name) => !name.endsWith(".tmp"));
+        expect(left.sort(), `step ${step}`).toEqual([
+          ...recreated,
+          ...(agent === "back" ? [] : ["third"]),
+        ]);
+        expect(existsSync(record)).toBe(false);
+      }
+      expect(recreatedAfter).toBeGreaterThan(10);
+    },
+    // A process for each step, on machines that may be busy.
+    180_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps every file of a fallback copy a kill interrupted, or says what is missing",
+    async () => {
+      for (let step = 1; ; step++) {
+        const { former, withReplacement: needed } = await formerSkills(
+          "copy",
+          killed,
+          join(root, `former-${step}`),
+        );
+        if (!killedAt(step, former)) break;
+        const states = ["first", "second", "third"].map((name) => {
+          const works = readdirSync(former).filter((entry) => entry.startsWith(".pruning-"));
+          const work = works
+            .map((entry) => join(former, entry, name))
+            .find((dir) => existsSync(dir));
+          const files = Object.keys(killed).filter((file) => file.startsWith(`${name}/`));
+          const has = (dir: string) =>
+            files.every((file) => existsSync(join(dir, file.slice(name.length + 1))));
+          if (has(join(former, name)) || (work && has(join(work, "copy")))) return "whole";
+          return work && existsSync(join(work, "copy")) ? "partial" : "removed";
+        });
+        for (const name of ["first", "second", "third"])
+          mkdirSync(join(target, name), { recursive: true });
+        const report = await sync(places, needed);
+        for (const [index, name] of ["first", "second", "third"].entries()) {
+          const at = `${name}, step ${step}`;
+          expect(existsSync(join(former, name, "SKILL.md")), at).toBe(states[index] === "whole");
+          const said = report.errors.some((error) => error.includes(`${name} is still needed`));
+          expect(said, at).toBe(states[index] === "partial");
+        }
+        rmSync(target, { recursive: true });
+      }
+    },
+    180_000,
+  );
+
+  it.each([true, false])(
+    "leaves a skill recreated after a stopped removal alone once the agent is back (edited: %s)",
+    async (edited) => {
+      const { former, record, staged } = await stoppedMidRemoval();
+      rmSync(join(staged, "copy", "SKILL.md"));
+      renameSync(join(staged, "copy"), join(staged, "removed"));
+      const source = join(root, "mine", "skills", "note", "SKILL.md");
+      const original = readFileSync(source, "utf8");
+      const mine = edited ? skillMd("note", "my own") : original;
+      write(join(former, "note", "SKILL.md"), mine);
+      const back: SyncHost = {
+        ...host(() => plan([local("mine", join(root, "mine"))])),
+        targets: async () => [{ dir: former, agents: ["fake"] }],
+      };
+
+      const first = await sync(places, back, { copy: true });
+      expect(first.targets[0]?.foreign).toEqual(["note"]);
+      // An edit of a copy moves into its source; this folder is not a copy.
+      expect(readFileSync(source, "utf8")).toBe(original);
+      expect(existsSync(staged)).toBe(false);
+      expect(JSON.parse(readFileSync(record, "utf8")).links).toEqual({});
+
+      writeFileSync(source, skillMd("note", "changed upstream"));
+      await sync(places, back, { copy: true });
+      expect(readFileSync(join(former, "note", "SKILL.md"), "utf8")).toBe(mine);
+    },
+  );
+
+  it("does not write the record for each former copy it removes", async () => {
+    const names = Array.from({ length: 20 }, (_, index) => `note-${index}`);
+    const { former, record, after, removed } = await formerSkills(
+      "copy",
+      Object.fromEntries(names.map((name) => [`${name}/SKILL.md`, skillMd(name, "body")])),
+    );
+    const rename = fs.renameSync;
+    let writes = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === record) writes++;
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(removed(await sync(places, after))?.toSorted()).toEqual(names.toSorted());
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    expect(writes).toBe(3);
     expect(readdirSync(former)).toEqual([]);
   });
 
