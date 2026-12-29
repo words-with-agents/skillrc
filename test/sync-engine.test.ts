@@ -20,6 +20,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { hasControllingTerminal } from "fleethosts/exec";
 import { create } from "tar";
 import {
   copiedFiles,
@@ -2233,6 +2234,7 @@ describe("a repository named by the root and a team manifest", () => {
         transport,
         `#!/bin/sh
 echo fetch >> '${log}'
+if [ -e '${drop}.retry' ]; then rm '${drop}.retry'; exit 1; fi
 if [ -e '${drop}' ]; then rm '${drop}'; exit 1; fi
 exec git-upload-pack '${vendor.url}'
 `,
@@ -2260,9 +2262,12 @@ exec git-upload-pack '${vendor.url}'
       expect(await run(["a", "c"])).toEqual({ fetches: 1, failed: [], updated: names });
 
       vendor.commit(skills("four"));
+      // A controlling terminal gives the first source a foreground retry.
+      const retries = hasControllingTerminal() ? 1 : 0;
       write(drop, "");
+      if (retries) write(`${drop}.retry`, "");
       expect(await run(["a", "c"])).toEqual({
-        fetches: 3,
+        fetches: 3 + retries,
         failed: ["a"],
         updated: ["b", "c", "d"],
       });
