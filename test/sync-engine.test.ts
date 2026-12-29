@@ -21,7 +21,13 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { create } from "tar";
-import { copiedFiles, hashValue, linkTargetDir, type Places } from "skillrc/io";
+import {
+  copiedFiles,
+  hashValue,
+  linkTargetDir,
+  mergeRecoveryPointer,
+  type Places,
+} from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ForkChange,
@@ -1489,6 +1495,256 @@ describe("skill revisions from npm", () => {
       installed: "3.0.0",
       upstream: "3.0.0",
     });
+  });
+});
+
+describe("npm requests of one sync", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const base = "https://registry.example";
+  const source = (id: string, npm: string, extra: Partial<NpmSource> = {}): NpmSource => ({
+    kind: "npm",
+    id,
+    npm,
+    registry: base,
+    sendToken: false,
+    update: "auto",
+    origin: planFile,
+    ...extra,
+  });
+
+  /** A registry whose packages hold versions 1.0.0 and 2.0.0 of the skills `one` and `two`. */
+  function registry(answer: (url: string, init: RequestInit) => Promise<void> | void = () => {}) {
+    const requests: { url: string; token: string | null }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      requests.push({ url, token: new Headers(init.headers).get("authorization") });
+      await answer(url, init);
+      const [name = "", version] = url.slice(base.length + 1).split("/");
+      if (version) return new Response(tarball(version));
+      const versions = ["1.0.0", "2.0.0"].map((each) => [
+        each,
+        {
+          dist: {
+            tarball: `${base}/${name}/${each}`,
+            integrity: `sha512-${createHash("sha512").update(tarball(each)).digest("base64")}`,
+          },
+        },
+      ]);
+      return Response.json({
+        "dist-tags": { latest: "2.0.0", old: "1.0.0" },
+        versions: Object.fromEntries(versions),
+      });
+    });
+    return requests;
+  }
+  function tarball(version: string) {
+    const dir = join(root, "packed", version);
+    const file = join(dir, "p.tgz");
+    if (!existsSync(file)) {
+      for (const name of ["one", "two"])
+        write(join(dir, "package", "skills", name, "SKILL.md"), skillMd(name, version));
+      create({ cwd: dir, file, gzip: true, sync: true, portable: true }, ["package"]);
+    }
+    return new Uint8Array(readFileSync(file));
+  }
+  const live = (id: string, name: string) =>
+    readFileSync(join(places.state, "store", id, "live", name, "SKILL.md"), "utf8");
+
+  it("asks once for a package that several sources name", async () => {
+    const requests = registry();
+    const engine = host(() =>
+      plan([
+        source("a", "pkg", { skills: "skills/one" }),
+        source("b", "pkg@latest", { registry: `${base}/`, skills: "skills/two" }),
+      ]),
+    );
+    expect((await sync(places, engine, { dryRun: true })).ok).toBe(true);
+    expect(requests.splice(0).map(({ url }) => url)).toEqual([`${base}/pkg`, `${base}/pkg/2.0.0`]);
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(requests.splice(0).map(({ url }) => url)).toEqual([`${base}/pkg`, `${base}/pkg/2.0.0`]);
+    expect(live("a", "one")).toBe(skillMd("one", "2.0.0"));
+    expect(live("b", "two")).toBe(skillMd("two", "2.0.0"));
+    expect((await sync(places, engine)).ok).toBe(true);
+    expect(requests.map(({ url }) => url)).toEqual([`${base}/pkg`]);
+  });
+
+  it("keeps the token and the team URL rules of each source", async () => {
+    vi.stubEnv("NPM_TOKEN", "secret");
+    const requests = registry();
+    const here = "http://127.0.0.1:9";
+    const report = await sync(
+      places,
+      host(() =>
+        plan([
+          source("open", "pkg", { skills: "skills/one" }),
+          source("signed", "pkg", { sendToken: true, skills: "skills/one" }),
+          source("team", "pkg", { via: 0, skills: "skills/one" }),
+          source("own", "pkg", { registry: here }),
+          source("team-here", "pkg", { registry: here, via: 0 }),
+        ]),
+      ),
+    );
+    const asked = (url: string) => requests.filter((request) => request.url === url);
+    expect(asked(`${base}/pkg`).map(({ token }) => token)).toEqual([null, "Bearer secret", null]);
+    expect(asked(`${here}/pkg`)).toHaveLength(1);
+    expect(report.sources.find(({ id }) => id === "team-here")!.error).toContain(
+      "only from another machine",
+    );
+  });
+
+  it("looks up four packages at once and downloads one tarball at a time, in source order", async () => {
+    let lookups = 0;
+    let mostLookups = 0;
+    let downloads = 0;
+    let mostDownloads = 0;
+    const requests = registry(async (url) => {
+      const download = /\d$/.test(url);
+      if (download) mostDownloads = Math.max(mostDownloads, ++downloads);
+      else mostLookups = Math.max(mostLookups, ++lookups);
+      await new Promise((done) => setTimeout(done, 20));
+      if (download) downloads--;
+      else lookups--;
+    });
+    const names = ["a", "b", "c", "d", "e", "f"];
+    const sources = names.flatMap((name) => [
+      source(name, name, { skills: "skills/one" }),
+      source(`${name}-old`, `${name}@old`, { skills: "skills/one" }),
+    ]);
+    const report = await sync(
+      places,
+      host(() => plan(sources)),
+    );
+    expect(report.errors).toEqual([]);
+    expect({ mostLookups, mostDownloads }).toEqual({ mostLookups: 4, mostDownloads: 1 });
+    expect(requests.map(({ url }) => url).filter((url) => /\d$/.test(url))).toEqual(
+      names.flatMap((name) => [`${base}/${name}/2.0.0`, `${base}/${name}/1.0.0`]),
+    );
+    expect(live("f", "one")).toBe(skillMd("one", "2.0.0"));
+    expect(live("f-old", "one")).toBe(skillMd("one", "1.0.0"));
+  });
+
+  it.each([
+    ["lookup", `${base}/pkg`, 2, 1],
+    ["tarball", `${base}/pkg/2.0.0`, 2, 2],
+  ])("asks again after one dropped %s, then shares the answer", async (_what, drop, asked, got) => {
+    let dropped = false;
+    const requests = registry((url) => {
+      if (url !== drop || dropped) return;
+      dropped = true;
+      throw new TypeError("fetch failed");
+    });
+    const ids = ["first", "second", "third", "fourth"];
+    const report = await sync(
+      places,
+      host(() => plan(ids.map((id) => source(id, "pkg", { skills: "skills/one" })))),
+    );
+    expect(report.sources.map(({ status }) => status)).toEqual([
+      "error",
+      "installed",
+      "installed",
+      "installed",
+    ]);
+    expect(live("fourth", "one")).toBe(skillMd("one", "2.0.0"));
+    const count = (url: string) => requests.filter((request) => request.url === url).length;
+    expect([count(`${base}/pkg`), count(`${base}/pkg/2.0.0`)]).toEqual([asked, got]);
+  });
+
+  it("keeps a second try within four lookups at a time", async () => {
+    let lookups = 0;
+    let most = 0;
+    const requests = registry(async (url) => {
+      if (/\d$/.test(url)) return;
+      most = Math.max(most, ++lookups);
+      await new Promise((done) => setTimeout(done, url.endsWith("/gone") ? 5 : 60));
+      lookups--;
+      if (url.endsWith("/gone")) throw new TypeError("fetch failed");
+    });
+    const others = ["a", "b", "c", "d", "e", "f"];
+    const report = await sync(
+      places,
+      host(() =>
+        plan([
+          source("gone-1", "gone"),
+          source("gone-2", "gone"),
+          ...others.map((name) => source(name, name, { skills: "skills/one" })),
+        ]),
+      ),
+    );
+    expect(report.sources.map(({ status }) => status)).toEqual([
+      "error",
+      "error",
+      ...others.map(() => "installed"),
+    ]);
+    expect(requests.filter(({ url }) => url === `${base}/gone`)).toHaveLength(2);
+    expect(most).toBe(4);
+  });
+
+  it("uses an exact version an earlier tag unpacked, though its own lookup failed", async () => {
+    let lookups = 0;
+    const requests = registry((url) => {
+      if (url === `${base}/pkg` && ++lookups === 2) throw new TypeError("fetch failed");
+    });
+    const report = await sync(
+      places,
+      host(() =>
+        plan([
+          source("tag", "pkg", { skills: "skills/one" }),
+          source("pin", "pkg@2.0.0", { skills: "skills/two" }),
+        ]),
+      ),
+    );
+    expect(report.errors).toEqual([]);
+    expect(live("pin", "two")).toBe(skillMd("two", "2.0.0"));
+    expect(requests).toHaveLength(3);
+  });
+
+  it("sends nothing for a source it does not fetch, or a cached exact version", async () => {
+    const requests = registry();
+    const sources = [
+      source("a", "a", { skills: "skills/one" }),
+      source("b", "b", { skills: "skills/two" }),
+      source("pin", "c@1.0.0", { skills: "skills/one" }),
+    ];
+    const engine = host(() => plan(sources));
+    await sync(places, engine);
+    requests.length = 0;
+    await sync(places, engine, { offline: true });
+    await sync(places, engine, { offline: true, dryRun: true });
+    await sync(places, engine, { only: "pin" });
+    expect(requests).toEqual([]);
+
+    const scratch = join(root, "interrupted");
+    mkdirSync(scratch);
+    const pointer = mergeRecoveryPointer(places, join(places.state, "store", "a", "live", "one"));
+    write(pointer, scratch);
+    const report = await sync(places, engine);
+    expect(report.sources[0]!.error).toContain("interrupted merge");
+    expect(requests.map(({ url }) => url)).toEqual([`${base}/b`]);
+  });
+
+  it("stops every lookup, and starts no other, when the sync is stopped", async () => {
+    vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "300");
+    let stopped = 0;
+    const requests = registry(
+      (_url, { signal }) =>
+        new Promise((_done, fail) => {
+          signal!.addEventListener("abort", () => {
+            stopped++;
+            fail(signal!.reason);
+          });
+        }),
+    );
+    const sources = ["a", "a", "b", "c", "d", "e", "f"].map((name, i) =>
+      source(`${name}${i}`, name),
+    );
+    await expect(
+      sync(
+        places,
+        host(() => plan(sources)),
+      ),
+    ).rejects.toThrow("while fetching a0");
+    expect({ asked: requests.length, stopped }).toEqual({ asked: 4, stopped: 4 });
+    expect(existsSync(join(places.state, "sync.lock"))).toBe(false);
   });
 });
 

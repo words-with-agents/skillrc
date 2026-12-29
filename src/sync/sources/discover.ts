@@ -17,6 +17,7 @@ import {
 import type { FileEntry } from "../files.ts";
 import type { AgentKinds, CloneSource, GitSource, InPlaceSource, Source } from "../plan.ts";
 import type { State } from "../state.ts";
+import type { prefetchNpmSources } from "./npm.ts";
 
 // What a source's sync returns, and how the skills in a folder are found.
 
@@ -84,6 +85,7 @@ export interface SourceContext {
   apply: boolean;
   cacheDir: string;
   fetchGit?: (source: GitSource | CloneSource) => Promise<CachedClone>;
+  fetchNpm: ReturnType<typeof prefetchNpmSources>["fetch"];
   storeDir: string;
   now: string;
   fileLinks?: State["links"];

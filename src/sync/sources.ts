@@ -21,6 +21,7 @@ export {
 } from "./sources/discover.ts";
 export { pendingGitBase, pendingNpmRevision } from "./sources/fetch.ts";
 export { prefetchGitSources } from "./sources/git.ts";
+export { prefetchNpmSources } from "./sources/npm.ts";
 export { storePaths } from "./sources/store.ts";
 
 /** Every file a hook pattern for this source could match, named as in `changed`. */

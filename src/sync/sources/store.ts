@@ -8,8 +8,6 @@ import type { Places } from "fleethosts/places";
 import {
   assertSegment,
   copyResolved,
-  fetchNpm,
-  guardedFetch,
   hashDir,
   type Hashes,
   isRecord,
@@ -23,7 +21,6 @@ import {
   SkillTooLargeError,
 } from "../../io/index.ts";
 import type { Source, VendoredSource } from "../plan.ts";
-import { teamUrlProblem } from "../teamurl.ts";
 import type { SourceState } from "../state.ts";
 import {
   type SkillEntry,
@@ -103,20 +100,7 @@ export async function openVendored(
       };
     }
     case "npm": {
-      const pkg = await fetchNpm(
-        ctx.places,
-        source.npm,
-        source.registry,
-        join(ctx.cacheDir, "npm"),
-        {
-          sendToken: source.sendToken,
-          signal: ctx.signal,
-          // A registry a team manifest names, and where it sends the tarball, are on another machine.
-          ...(source.via !== undefined && source.registry !== undefined
-            ? { fetch: guardedFetch(teamUrlProblem) }
-            : {}),
-        },
-      );
+      const pkg = await ctx.fetchNpm(source);
       return {
         handle: await discover(pkg.dir, source.skills).catch((error: unknown): SkillSource => {
           if (!filesOnly(source, state) || !isDiagnostic(error, "SKILLS_NO_VALID_SKILLS"))

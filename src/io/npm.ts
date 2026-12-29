@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { errorMessage } from "./errors.ts";
 import { isErrno, isRecord } from "./fs.ts";
 import { envName, type Places } from "fleethosts/places";
@@ -179,7 +179,7 @@ export function createCappedFetch(
   };
 }
 
-function verify(bytes: Uint8Array, dist: Record<string, unknown>, label: string) {
+function verify(bytes: Uint8Array, dist: NpmDist, label: string) {
   if (typeof dist.integrity === "string") {
     const [algorithm, expected] = dist.integrity.split(/-(.*)/s);
     if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm)) {
@@ -236,26 +236,37 @@ export function guardedFetch(
   };
 }
 
-/**
- * Downloads an npm package into `cacheRoot/<registry hash>/<name>@<version>` and returns that folder.
- * `skills` has no npm source type; it discovers skills in the unpacked folder like any local path.
- */
-export async function fetchNpm(
-  places: Places,
-  spec: string,
-  registry: string | undefined,
-  cacheRoot: string,
-  {
-    sendToken = true,
-    fetch = globalThis.fetch,
-    signal: cancel,
-  }: {
-    sendToken?: boolean;
-    /** What fetches the packument and the tarball. */
-    fetch?: typeof globalThis.fetch;
-    signal?: AbortSignal;
-  } = {},
-) {
+/** A version found for an npm spec, and where the cache keeps it. */
+export interface NpmRelease {
+  name: string;
+  dir: string;
+  version: string;
+  packageKey: string;
+  /** Undefined for a cached exact version, which needs no request. */
+  dist?: NpmDist;
+}
+
+/** What a download needs of the registry's `dist` entry, which can hold much more. */
+interface NpmDist {
+  tarball: string;
+  integrity?: string;
+  shasum?: string;
+}
+
+interface NpmRequest {
+  sendToken?: boolean;
+  /** What fetches the packument and the tarball. */
+  fetch?: typeof globalThis.fetch;
+  signal?: AbortSignal;
+}
+
+function deadline(ms: number, cancel: AbortSignal | undefined) {
+  const timeout = AbortSignal.timeout(ms);
+  return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+}
+
+/** The package `spec` names, and the folders the cache keeps its versions in. */
+function npmPackage(spec: string, registry: string | undefined, cacheRoot: string) {
   const { name, want } = parseNpmSpec(spec);
   if (!PACKAGE_NAME.test(name)) throw new Error(`npm "${name}" is not a package name`);
   const base = registryUrl(registry);
@@ -269,17 +280,36 @@ export async function fetchNpm(
       throw new Error(`npm ${name}@${version}: the cache folder would be outside the cache`);
     return dir;
   };
-  // A published version never changes, so one already downloaded from this registry needs no request.
-  if (EXACT_VERSION.test(want) && VERSION.test(want)) {
-    const dir = folder(want);
-    if (existsSync(dir)) return { dir, version: want, packageKey };
-  }
+  return { name, want, base, packageKey, folder };
+}
+
+/**
+ * The exact version `spec` names, when the cache holds it. A published version never changes, so
+ * one already downloaded from this registry needs no request.
+ */
+export function cachedNpm(
+  spec: string,
+  registry: string | undefined,
+  cacheRoot: string,
+): NpmRelease | undefined {
+  const { name, want, packageKey, folder } = npmPackage(spec, registry, cacheRoot);
+  if (!EXACT_VERSION.test(want) || !VERSION.test(want)) return undefined;
+  const dir = folder(want);
+  return existsSync(dir) ? { name, dir, version: want, packageKey } : undefined;
+}
+
+/** Finds the version `spec` names, asking the registry unless the cache holds it. Writes nothing. */
+export async function resolveNpm(
+  spec: string,
+  registry: string | undefined,
+  cacheRoot: string,
+  { sendToken = true, fetch = globalThis.fetch, signal: cancel }: NpmRequest = {},
+): Promise<NpmRelease> {
+  const cached = cachedNpm(spec, registry, cacheRoot);
+  if (cached) return cached;
+  const { name, want, base, packageKey, folder } = npmPackage(spec, registry, cacheRoot);
   cancel?.throwIfAborted();
-  const deadline = (ms: number) => {
-    const timeout = AbortSignal.timeout(ms);
-    return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
-  };
-  const signal = deadline(30_000);
+  const signal = deadline(30_000, cancel);
   const requestPackument = (accept: string) =>
     fetch(`${base}/${name.replace("/", "%2f")}`, {
       headers: { accept, ...headers(sendToken) },
@@ -300,31 +330,52 @@ export async function fetchNpm(
   const tagged = tags[want];
   const version = typeof tagged === "string" ? tagged : want;
   const manifest = packument.versions[version];
-  if (!isRecord(manifest) || !isRecord(manifest.dist) || typeof manifest.dist.tarball !== "string")
-    throw new Error(`npm ${name}: no version or tag "${want}"`);
+  const dist = isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {};
+  const { tarball, integrity, shasum } = dist;
+  if (typeof tarball !== "string") throw new Error(`npm ${name}: no version or tag "${want}"`);
   if (!VERSION.test(version)) throw new Error(`npm ${name}: the registry gave an invalid version`);
-  const dir = folder(version);
-  if (existsSync(dir)) return { dir, version, packageKey };
-  const url = manifest.dist.tarball;
+  return {
+    name,
+    dir: folder(version),
+    version,
+    packageKey,
+    dist: {
+      tarball,
+      ...(typeof integrity === "string" ? { integrity } : {}),
+      ...(typeof shasum === "string" ? { shasum } : {}),
+    },
+  };
+}
+
+/** Downloads and unpacks `release` into the cache, unless its folder is already there. */
+export async function unpackNpm(
+  places: Places,
+  { name, dir, version, packageKey, dist }: NpmRelease,
+  registry: string | undefined,
+  { sendToken = true, fetch = globalThis.fetch, signal: cancel }: NpmRequest = {},
+) {
+  if (!dist || existsSync(dir)) return { dir, version, packageKey };
+  const url = dist.tarball;
   // The token is for the registry; a packument can point the tarball at any host.
   const tarballOrigin = urlOrigin(url);
-  const sameOrigin = tarballOrigin !== undefined && tarballOrigin === urlOrigin(base);
+  const sameOrigin =
+    tarballOrigin !== undefined && tarballOrigin === urlOrigin(registryUrl(registry));
   const tarball = await fetch(url, {
     headers: headers(sendToken && sameOrigin),
-    signal: deadline(60_000),
+    signal: deadline(60_000, cancel),
   });
   if (!tarball.ok)
     throw new Error(`npm ${name}@${version}: tarball download answered ${tarball.status}`);
   const bytes = await readCapped(tarball, `npm ${name}@${version}`);
   cancel?.throwIfAborted();
-  verify(bytes, manifest.dist, `npm ${name}@${version}`);
+  verify(bytes, dist, `npm ${name}@${version}`);
   let files: Map<string, Uint8Array>;
   try {
     files = readTgz(places, bytes);
   } catch (error) {
     throw new Error(`npm ${name}@${version}: ${errorMessage(error)}`);
   }
-  mkdirSync(registryCache, { recursive: true });
+  mkdirSync(dirname(dir), { recursive: true });
   const temp = mkdtempSync(`${dir}.${process.pid}.`);
   try {
     extractStripped(files, temp);
@@ -341,4 +392,19 @@ export async function fetchNpm(
     rmSync(temp, { recursive: true, force: true });
   }
   return { dir, version, packageKey };
+}
+
+/**
+ * Downloads an npm package into `cacheRoot/<registry hash>/<name>@<version>` and returns that folder.
+ * `skills` has no npm source type; it discovers skills in the unpacked folder like any local path.
+ */
+export async function fetchNpm(
+  places: Places,
+  spec: string,
+  registry: string | undefined,
+  cacheRoot: string,
+  request: NpmRequest = {},
+) {
+  const release = await resolveNpm(spec, registry, cacheRoot, request);
+  return unpackNpm(places, release, registry, request);
 }

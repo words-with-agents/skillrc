@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "tar";
 import { expect, it, onTestFinished } from "vite-plus/test";
-import { fetchNpm } from "../src/io/npm.ts";
+import { fetchNpm, resolveNpm } from "../src/io/npm.ts";
 import { places } from "./places.ts";
 
 function registry(root: string, base: string, value: string, rejectedStatus?: number) {
@@ -96,4 +96,18 @@ it("handles concurrent fetchNpm calls for the same package version without ENOTE
   expect(readFileSync(join(first.dir, "value.txt"), "utf8")).toBe("concurrent");
   const registryDir = join(cache, createHash("sha256").update(base).digest("hex"));
   expect(readdirSync(registryDir)).toEqual(["pkg@1.0.0"]);
+});
+
+it("keeps only what a download needs of the registry's dist entry", async () => {
+  const fetch = async () =>
+    Response.json({
+      "dist-tags": { latest: "1.0.0" },
+      versions: {
+        "1.0.0": {
+          dist: { tarball: "t", integrity: "i", shasum: "s", signatures: [{ sig: "x" }] },
+        },
+      },
+    });
+  const release = await resolveNpm("pkg", "https://registry.example", "cache", { fetch });
+  expect(release.dist).toEqual({ tarball: "t", integrity: "i", shasum: "s" });
 });
