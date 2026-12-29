@@ -1,6 +1,6 @@
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vite-plus/test";
-import { readTomlTable, setTomlTable } from "../src/io/tomledit.ts";
+import { addTomlTables, read, readTomlTable, setTomlTable } from "../src/io/tomledit.ts";
 import { places } from "./places.ts";
 
 // Shaped like ~/.codex/config.toml: comments, other tables, an array of tables, a multi-line array.
@@ -196,5 +196,43 @@ describe("setTomlTable", () => {
     expect(setTomlTable(places(), grok, "other_servers", "a", { url: "u" })).toEqual({
       text: `${grok}\n[other_servers.a]\nurl = "u"\n`,
     });
+  });
+});
+
+describe("addTomlTables", () => {
+  const add = (text: string, entries: [string, unknown][]) =>
+    addTomlTables(text, read(text), "mcp_servers", entries);
+
+  // Not in the order an object would list them: it puts "2" before "10", and both first.
+  const entries: [string, unknown][] = [
+    ["new one", github],
+    ["10", { command: "npx", env: { A: "x\r\ny", "k k": "z" } }],
+    ["2", {}],
+    ["__proto__", { url: "http://x", http_headers: {} }],
+    ["constructor", { command: "é", list: [{ a: 1 }, { b: [1, 2] }] }],
+    ['q"t.d', { command: "npx" }],
+  ];
+
+  it.each([
+    ["an empty file", ""],
+    ["servers followed by other tables", codex],
+    ["no servers and no last line break", `model = "o3"\n\n[tui]\nnotifications = true # ping`],
+    ["a blank last line", `model = "o3"\n\n`],
+    ["CRLF", `model = "o3"\r\n\r\n[mcp_servers.a]\r\ncommand = "a"\r\n# tail\r\n`],
+    ["an empty [mcp_servers]", `[mcp_servers]\n\n[tui]\nx = 1\n`],
+    ["a server with dotted keys", `[mcp_servers]\nmine.command = "a"`],
+  ])("gives the text of one edit per entry for %s", (_case, text) => {
+    const oneByOne = entries.reduce((out, [name, value]) => set(out, name, value), text);
+    expect(add(text, entries)).toBe(oneByOne);
+  });
+
+  it("gives nothing when one edit per entry would refuse any", () => {
+    const fine: [string, unknown] = ["fine", github];
+    expect(add("", [fine, ["lone", { command: "\ud800" }]])).toBeUndefined();
+    expect(add("", [fine, ["text", "str"]])).toBeUndefined();
+    expect(add(codex, [fine, ["github", github]])).toBeUndefined();
+    for (const text of [`mcp_servers = {}\n`, `mcp_servers = 3\n`, `[[mcp_servers]]\nx = 1\n`])
+      expect(add(text, [fine])).toBeUndefined();
+    expect(addTomlTables("", read(""), "a.b", [fine])).toBeUndefined();
   });
 });
