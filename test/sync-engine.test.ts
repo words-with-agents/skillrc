@@ -27,6 +27,7 @@ import {
   hashValue,
   linkTargetDir,
   mergeRecoveryPointer,
+  readTargetManifest,
   type Places,
 } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -321,6 +322,45 @@ describe("the sync engine under another program's name", () => {
       changed: "mine:skills/note/SKILL.md",
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps local skills and commands usable after moving a project",
+    async () => {
+      let project = dirname(planFile);
+      target = join(project, ".fake", "skills");
+      const external = join(root, "external");
+      write(join(external, "skills", "other", "SKILL.md"), skillMd("other"));
+      write(join(project, "skills", "note", "SKILL.md"), skillMd("note"));
+      write(join(project, "commands", "hello.md"), "hello");
+      const engine: SyncHost = {
+        ...host(() =>
+          plan([
+            { ...local("mine", project), files: { commands: { fake: "commands/*" } } },
+            local("outside", external),
+          ]),
+        ),
+        kinds: {
+          fake: {
+            home: () => join(project, ".fake"),
+            commands: () => join(project, ".fake", "commands"),
+          },
+        },
+      };
+      expect((await sync(places, engine)).ok).toBe(true);
+      const moved = join(root, "deeper", "moved");
+      mkdirSync(dirname(moved));
+      renameSync(project, moved);
+      project = moved;
+      planFile = join(project, "plan.json");
+      target = join(project, ".fake", "skills");
+      const note = join(project, "skills", "note");
+      expect(realpathSync(join(target, "note"))).toBe(note);
+      expect(realpathSync(join(target, "other"))).toBe(join(external, "skills", "other"));
+      expect(readFileSync(join(project, ".fake", "commands", "hello.md"), "utf8")).toBe("hello");
+      expect((await sync(places, engine)).ok).toBe(true);
+      expect(readTargetManifest(places, target).links.note?.target).toBe(note);
+    },
+  );
 
   it("reports command changes only from the source linked to the agent", async () => {
     const sources = ["mine", "other"].map((id) => {

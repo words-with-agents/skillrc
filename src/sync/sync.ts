@@ -279,6 +279,7 @@ async function runSync(
       copy: run.options.copy,
       dryRun: run.dryRun,
       keep: run.keepFiles,
+      project: dirname(run.loaded.root.file),
     });
     run.doing = "merging MCP servers and hooks into agent configs";
     const rootSources = new Set(run.loaded.root.sources.map((source) => source.id));

@@ -343,6 +343,7 @@ function linkInto(
 ): TargetReport {
   try {
     return linkTargetDir(run.places, dir, links, {
+      project: dirname(run.loaded.root.file),
       copy: run.options.copy,
       dryRun: run.dryRun,
       cache,

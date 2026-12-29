@@ -236,7 +236,7 @@ function linkTargetDir(
   places: Places,
   dir: string,
   desired: readonly DesiredLink[],
-  options?: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache },
+  options?: { copy?: boolean; dryRun?: boolean; cache?: LinkTargetCache; project?: string },
 ): TargetReport;
 function readTargetManifest(places: Places, dir: string, warnings?: string[]): { version: 1; links: Record<string, unknown> };
 function recordFile(places: Pick<Places, "program">): string;
@@ -257,7 +257,7 @@ function removeLink(path: string): void;
 | --- | --- |
 | `decideEntry` / `hashValue` / `sameValue` | Returns one of ten entry actions; canonical key-sorted JSON sha256 and equality |
 | `createLinkTargetCache` | Share one cache across target directories in a single sync. Optionally seed it with unchanged copies keyed by path. Discard it when sources or copies change or the sync ends. |
-| `linkTargetDir` / `readTargetManifest` / `recordFile` | Reconciles owned links in `dir`; reads `.<program>-manifest.json` (corrupt reads empty with warning); returns manifest filename |
+| `linkTargetDir` / `readTargetManifest` / `recordFile` | Reconciles owned links in `dir`, using relative links within `project` on POSIX when the destination folder has no linked ancestors; reads `.<program>-manifest.json` (corrupt reads empty with warning); returns manifest filename |
 | `makeLink` / `linkTarget` / `removeLink` | Creates symlink, junction or copy; resolves target; unlinks without touching target |
 
 ## Files, hashes, paths and names

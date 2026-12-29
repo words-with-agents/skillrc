@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -19,6 +20,19 @@ import { dirSnapshot } from "../src/io/fs.ts";
 import { places, scratch } from "./places.ts";
 
 vi.mock("node:fs", { spy: true });
+
+it.skipIf(process.platform === "win32")("resolves links through a symlinked agent home", () => {
+  const project = scratch();
+  const target = join(project, "source");
+  mkdirSync(target);
+  symlinkSync(scratch(), join(project, ".agent"), "dir");
+  const dir = join(project, ".agent", "skills");
+  const report = linkTargetDir(places(), dir, [{ name: "note", target, source: "mine" }], {
+    project,
+  });
+  expect(report.errors).toEqual([]);
+  expect(realpathSync(join(dir, "note"))).toBe(target);
+});
 
 it("leaves a hand-made link at the new spelling when the recorded link is gone", () => {
   const dir = join(scratch(), "agent");
