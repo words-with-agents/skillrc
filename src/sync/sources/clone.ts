@@ -178,7 +178,7 @@ export async function cloneAt(source: Pick<CloneSource, "git" | "ref">, dir: str
   cloned = await clone();
   if (cloned.code !== 0) throw new GitError(["clone", "--", url, dir], cloned);
   try {
-    const commit = await findCommit(dir, ref, runGit);
+    const commit = await findCommit(dir, ref, runGit, true);
     if (!commit) throw new Error(`${url} has no branch, tag or commit ${ref}`);
     await runGit(["checkout", "--quiet", "--detach", commit], { cwd: dir });
   } catch (error) {
@@ -235,7 +235,12 @@ export async function confirmCloneSkills(
 }
 
 /** The commit a ref names in a clone, fetching it from origin when the clone does not have it. */
-async function findCommit(dir: string, ref: string, runGit = git): Promise<string | undefined> {
+async function findCommit(
+  dir: string,
+  ref: string,
+  runGit = git,
+  firstClone = false,
+): Promise<string | undefined> {
   const resolve = async () => {
     const found = await runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
       cwd: dir,
@@ -249,7 +254,8 @@ async function findCommit(dir: string, ref: string, runGit = git): Promise<strin
   if (ref.length !== 40) return undefined;
   const fetched = await runGit(["fetch", "--quiet", "--", "origin", ref], {
     cwd: dir,
-    allowFail: true,
+    // Existing clones can still try a full fetch. First clones need the failure for retry.
+    allowFail: !firstClone,
     timeoutMs: 300_000,
     keepTerminal: true,
   });

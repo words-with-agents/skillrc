@@ -120,8 +120,13 @@ export function prefetchClones(
 
   return {
     take: async (source: CloneSource) => {
-      await started;
-      return ahead.get(source);
+      const { run } = await started;
+      const attempt = ahead.get(source);
+      if (!attempt) return undefined;
+      const result = await attempt;
+      // A server that refused concurrent connections can refuse the retry for the same reason.
+      if (!result) await run;
+      return result;
     },
     async finish() {
       controller.abort();

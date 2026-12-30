@@ -3171,6 +3171,20 @@ sh -c "$2"
     expect(warm).toMatchObject({ fetches: 4, most: 1 });
   });
 
+  it("waits for the last download before retrying the first clone", async () => {
+    repository("a");
+    repository("b");
+    transport(`case "$2" in
+      *'/b.git'*) touch '${root}/started'; sleep 1;;
+      *'/a.git'*)
+        while [ ! -f '${root}/started' ]; do sleep 0.01; done
+        [ "$(ls '${root}/running' | wc -l)" -gt 1 ] && exit 1;;
+    esac`);
+    const { report, fetches } = await run();
+    expect(report.errors).toEqual([]);
+    expect(fetches).toBe(3);
+  });
+
   it("tries again alone what failed while others ran, and keeps failures apart", async () => {
     const names = ["a", "b", "c", "d"];
     const remotes = names.map((name) => repository(name));
