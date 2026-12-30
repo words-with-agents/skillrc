@@ -337,7 +337,7 @@ export async function recordAndRunHooks(run: Run, report: Report, publishedAt: s
   delete run.state.hooksDue;
   for (const hook of report.hooks)
     if (hook.code !== 0) report.errors.push(`hook ${hook.name} exited with ${hook.code}`);
-  run.stateFile.save();
+  run.stateFile.checkpoint();
 }
 
 /** Writes last-run.json, then hands the report to `report.run` and the hub. */

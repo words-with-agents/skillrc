@@ -2226,7 +2226,7 @@ function threeSources() {
   return { ids, file, engine: host(() => current) };
 }
 
-it("writes state.json only at the end of a sync that changes nothing", async () => {
+it("writes state.json once when a sync changes nothing", async () => {
   const { ids, engine } = threeSources();
   expect((await sync(places, engine)).ok).toBe(true);
   const before = loadState(places);
@@ -2240,8 +2240,7 @@ it("writes state.json only at the end of a sync that changes nothing", async () 
     vi.restoreAllMocks();
     syncBuiltinESMExports();
   }
-  // Before the hooks run and after, however many sources there are.
-  expect(saves).toBe(2);
+  expect(saves).toBe(1);
   const after = loadState(places);
   for (const id of ids)
     expect(after.sources[id]!.fetchedAt! > before.sources[id]!.fetchedAt!, id).toBe(true);
