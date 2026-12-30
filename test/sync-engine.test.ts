@@ -3210,7 +3210,7 @@ sh -c "$2"
     expect(fetches).toBe(0);
   });
 
-  it("stops every clone with the sync, and starts over from what a kill left", async () => {
+  it("stops every clone with the sync and leaves unrelated siblings alone", async () => {
     const names = ["a", "b", "c", "d", "e"];
     for (const name of names) repository(name);
     transport(`echo $$ >> '${root}/pids'; exec sleep 50`);
@@ -3224,13 +3224,16 @@ sh -c "$2"
     await vi.waitFor(() => expect(alive()).toEqual([]));
     expect(readdirSync(join(root, "work"))).toEqual([]);
 
-    // What a sync killed with its git leaves: the clone never reached its folder.
-    git(root, "init", "--quiet", join(root, "work", `.a.${PROGRAM}-clone`));
+    const sibling = `.a.${PROGRAM}-clone`;
+    const notes = join(root, "work", sibling, "notes.md");
+    write(notes, "mine");
     rmSync(join(root, "running"), { recursive: true });
     transport();
     const { report } = await run();
     expect(report.sources).toMatchObject(names.map((id) => ({ id, status: "installed" })));
-    expect(readdirSync(join(root, "work")).sort()).toEqual(names);
+    expect(readdirSync(join(root, "work")).sort()).toEqual([sibling, ...names]);
+    await run();
+    expect(readFileSync(notes, "utf8")).toBe("mine");
   });
 
   it("clones and fetches nothing in a dry run or offline", async () => {

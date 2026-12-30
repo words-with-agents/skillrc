@@ -1,4 +1,12 @@
-import { existsSync, lstatSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
@@ -82,14 +90,14 @@ export async function syncClone(
       if (lstatSync(dir, { throwIfNoEntry: false }))
         throw new Error(`${dir} exists and is not a git repository`);
       if (ahead?.error) throw ahead.error;
-      renameSync(ahead?.temp ?? (await cloneBeside(ctx.places, source)), dir);
+      (ahead?.temp ?? (await cloneBeside(ctx.places, source))).install();
       await nameClashes(ctx.places, source, dir, out.warnings, true);
       out.status = "installed";
       out.to = await gitOut(["rev-parse", "HEAD"], dir);
       out.changed = await gitFiles(["ls-files", "-z"], dir);
     } catch (error) {
       out.status = "error";
-      out.error = errorMessage(error).replaceAll(cloneTemp(ctx.places, dir), dir);
+      out.error = errorMessage(error);
       return out;
     }
   } else {
@@ -116,21 +124,39 @@ export async function syncClone(
   return out;
 }
 
-/** Where a first clone is made. One that a kill left there is no clone yet, and the next replaces it. */
-export const cloneTemp = (places: Places, dir: string) =>
-  join(dirname(dir), `.${basename(dir)}.${places.program}-clone`);
-
-/** Clones a working clone beside its folder, for the caller to rename into place. */
+/** Keep a first clone private until its turn, even when another sync uses the same parent. */
 export async function cloneBeside(places: Places, source: CloneSource, runGit = git) {
-  const temp = cloneTemp(places, source.path);
-  rmSync(temp, { recursive: true, force: true });
+  const dir = source.path;
+  mkdirSync(dirname(dir), { recursive: true });
+  const scratch = mkdtempSync(join(dirname(dir), `.${places.program}-clone-`));
+  const temp = join(scratch, basename(dir));
+  let owned = true;
+  function dispose() {
+    if (!owned) return;
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
+    owned = false;
+  }
+  function failed(error: unknown): never {
+    dispose();
+    if (error instanceof Error) error.message = error.message.replaceAll(temp, dir);
+    throw error;
+  }
   try {
     await cloneAt(source, temp, runGit);
   } catch (error) {
-    rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
-    throw error;
+    failed(error);
   }
-  return temp;
+  return {
+    dispose,
+    install() {
+      try {
+        renameSync(temp, dir);
+      } catch (error) {
+        failed(error);
+      }
+      dispose();
+    },
+  };
 }
 
 /** Clones a working clone at its `ref`: a branch or tag, or else a commit, checked out detached. */

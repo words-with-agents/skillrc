@@ -1,11 +1,11 @@
-import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import { inside } from "../../io/index.ts";
 import type { CloneSource, Source } from "../plan.ts";
-import { cloneBeside, cloneTemp, fetchUpstream, foldedPath, upstreamOf } from "./clone.ts";
+import { cloneBeside, fetchUpstream, foldedPath, upstreamOf } from "./clone.ts";
 
 // The network part of working clones, run together ahead of each source's turn.
 
@@ -21,7 +21,7 @@ const PROMPT_MS = 30_000;
 /** What was done for a working clone before its turn. */
 export interface CloneAhead {
   /** The first clone, made beside its folder. */
-  temp?: string;
+  temp?: Awaited<ReturnType<typeof cloneBeside>>;
   /** Why the first clone failed. */
   error?: unknown;
   fetched?: Awaited<ReturnType<typeof git>>;
@@ -128,9 +128,7 @@ export function prefetchClones(
       await (
         await started
       ).run;
-      for (const source of ahead.keys())
-        if (source.kind === "clone")
-          rmSync(cloneTemp(places, source.path), { recursive: true, force: true });
+      for (const result of ahead.values()) (await result)?.temp?.dispose();
     },
   };
 }
