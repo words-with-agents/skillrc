@@ -106,7 +106,7 @@ export function prefetchClones(
     }
     if ((await upstreamOf(dir, quiet)).code !== 0) return undefined;
     const fetched = await fetchUpstream(dir, quiet);
-    return fetched.code === 0 || slow() ? { fetched } : undefined;
+    return fetched.code === 0 || (!fetched.timedOut && slow()) ? { fetched } : undefined;
   };
 
   const ahead = new Map<Source, Promise<CloneAhead | undefined>>();
@@ -120,6 +120,12 @@ export function prefetchClones(
   });
 
   return {
+    async drain() {
+      await (
+        await started
+      ).run;
+      return ahead.size > 0;
+    },
     take: async (source: CloneSource) => {
       const { run } = await started;
       const result = await ahead.get(source);

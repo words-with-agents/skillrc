@@ -3171,14 +3171,14 @@ sh -c "$2"
     expect(warm).toMatchObject({ fetches: 4, most: 1 });
   });
 
-  it.each(["clone", "git"])(
-    "waits for the last %s download before retrying the first clone",
+  it.each(["clone", "git", "vendored first"])(
+    "isolates retries when downloads overlap (%s)",
     async (kind) => {
-      repository("a");
-      if (kind === "clone") repository("b");
-      else {
-        const remote = upstream("b", { [file("b")]: skillMd("b", "one") });
-        sources.push(vendored("b", `ssh://git@example.test${remote.url}`));
+      for (const name of ["a", "b"]) {
+        if (kind === (name === "a" ? "vendored first" : "git")) {
+          const remote = upstream(name, { [file(name)]: skillMd(name, "one") });
+          sources.push(vendored(name, `ssh://git@example.test${remote.url}`));
+        } else repository(name);
       }
       transport(`case "$2" in
       *'/b.git'*) touch '${root}/started'; sleep 1;;
