@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import {
   linkTarget,
   linkTargetDir,
   readTargetManifest,
+  recordFile,
 } from "../src/io/linker.ts";
 import { dirSnapshot } from "../src/io/fs.ts";
 import { places, scratch } from "./places.ts";
@@ -32,6 +34,74 @@ it.skipIf(process.platform === "win32")("resolves links through a symlinked agen
   });
   expect(report.errors).toEqual([]);
   expect(realpathSync(join(dir, "note"))).toBe(target);
+});
+
+it("leaves a skill link the user redirected between syncs", () => {
+  const dir = scratch();
+  const link = { name: "note", target: scratch(), source: "mine" };
+  linkTargetDir(places(), dir, [link]);
+  const path = join(dir, link.name);
+  const own = scratch();
+  unlinkSync(path);
+  symlinkSync(own, path, "junction");
+
+  for (const dryRun of [true, false]) {
+    const report = linkTargetDir(places(), dir, [link], { dryRun });
+    expect(report.foreign).toEqual(["note"]);
+    expect(report.replaced).toEqual([]);
+    expect(linkTarget(path)).toBe(own);
+  }
+  expect(readTargetManifest(places(), dir).links.note).toBeUndefined();
+});
+
+it("keeps and reports a link when the source moves again after an interrupted sync", () => {
+  const dir = scratch();
+  const sync = (target: string) =>
+    linkTargetDir(places(), dir, [{ name: "note", target, source: "mine" }]);
+  sync(scratch());
+  const file = join(dir, recordFile(places()));
+  const previous = readFileSync(file);
+  const installed = scratch();
+  sync(installed);
+  writeFileSync(file, previous); // The sync stopped before recording the new destination.
+
+  const next = scratch();
+  const path = join(dir, "note");
+  const report = sync(next);
+  expect(report.foreign).toEqual(["note"]);
+  expect(linkTarget(path)).toBe(installed);
+  expect(report.warnings[0]).toContain("delete the link and sync again");
+  unlinkSync(path);
+  expect(sync(next).created).toEqual(["note"]);
+  expect(linkTarget(path)).toBe(next);
+});
+
+function linkInPlaceOfCopy() {
+  const dir = scratch();
+  const link = { name: "note", target: scratch(), source: "mine" };
+  linkTargetDir(places(), dir, [link], { copy: true });
+  const path = join(dir, link.name);
+  rmSync(path, { recursive: true });
+  symlinkSync(link.target, path, "junction");
+  return { dir, link, path };
+}
+
+it("keeps a hand-made link to the source when pruning a recorded copy", () => {
+  const { dir, link, path } = linkInPlaceOfCopy();
+  for (const dryRun of [true, false]) {
+    const report = linkTargetDir(places(), dir, [], { dryRun });
+    expect(report.removed).toEqual([]);
+    expect(linkTarget(path)).toBe(link.target);
+  }
+});
+
+it("adopts a matching link in place of a copy when switching to links", () => {
+  const { dir, link } = linkInPlaceOfCopy();
+  linkTargetDir(places(), dir, [link]);
+  expect(readTargetManifest(places(), dir).links.note?.kind).toBe(
+    process.platform === "win32" ? "junction" : "symlink",
+  );
+  expect(linkTargetDir(places(), dir, []).removed).toEqual(["note"]);
 });
 
 it("leaves a hand-made link at the new spelling when the recorded link is gone", () => {

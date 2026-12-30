@@ -32,7 +32,6 @@ import {
   readTargetManifest,
   recoverRenames,
   resolvedHashes,
-  samePath,
   sameTree,
   type TargetReport,
   tildify,
@@ -40,6 +39,7 @@ import {
 import {
   forgetMoved,
   leftOfCopy,
+  matchesLink,
   removeEmptyDir,
   removeMovedCopy,
   settleTargetManifest,
@@ -215,7 +215,7 @@ async function pruneFormerTarget(
         // An earlier removal of the same name that could not end is reported above.
         if (manifest.pruning?.[name] || (await keep(name))) continue;
         const current = lstat(path);
-        if (current?.isSymbolicLink() && samePath(linkTarget(path), record.target)) {
+        if (current?.isSymbolicLink() && matchesLink(record, linkTarget(path))) {
           if (dryRun) wouldWrite(dir);
           else {
             try {

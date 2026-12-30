@@ -81,7 +81,7 @@ it("MAC10. a warning after a replaced link names it as the disk lists it now", (
   expect(report.errors).toEqual([]);
   expect(report.replaced).toEqual(["Mine"]);
   expect(report.warnings[1]).toBe(
-    `${join(dir, "Mine")} links to ${upper}, not ${lower}; fleetrc did not make it, so it stays; this disk keeps "Mine" and the skill "mine" in one folder, so mine is not linked there`,
+    `${join(dir, "Mine")} links to ${upper}. fleetrc cannot confirm it made this link, so it stays; this disk keeps "Mine" and the skill "mine" in one folder, so mine is not linked there. To install ${lower} here, delete the link and sync again.`,
   );
   expect(Object.keys(readTargetManifest(p, dir).links)).toEqual(["Mine"]);
 });

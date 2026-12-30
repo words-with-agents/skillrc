@@ -273,6 +273,10 @@ export function linkTarget(path: string): string {
   return resolve(dirname(path), stripLongPrefix(readlinkSync(path)));
 }
 
+export function matchesLink(record: LinkRecord, target: string): boolean {
+  return record.kind !== "copy" && samePath(target, record.target);
+}
+
 /** Removes a link without touching what it points to. */
 export function removeLink(path: string) {
   try {
@@ -472,24 +476,21 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
   if (current.isSymbolicLink()) {
     const pointsTo = linkTarget(path);
     if (samePath(pointsTo, link.target) && !copy) {
-      if (!record && !dryRun)
+      if (!dryRun)
         manifest.links[link.name] = {
           target: link.target,
           kind: process.platform === "win32" ? "junction" : "symlink",
           source: link.source,
         };
-      if (record) {
-        record.source = link.source;
-        record.target = link.target;
-      }
       return;
     }
-    if (record && record.kind !== "copy") writeLink(linking, link.name, link, true);
+    if (record && matchesLink(record, pointsTo)) writeLink(linking, link.name, link, true);
     else {
+      if (!dryRun) delete manifest.links[link.name];
       const listed = listedName(linking, link.name);
       report.foreign.push(link.name);
       report.warnings.push(
-        `${tildify(join(dir, listed))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(listed, link.name)}`,
+        `${tildify(join(dir, listed))} links to ${tildify(pointsTo)}. ${places.program} cannot confirm it made this link, so it stays${sameFolderNote(listed, link.name)}. To install ${tildify(link.target)} here, delete the link and sync again.`,
       );
     }
     return;
@@ -539,7 +540,7 @@ function pruneUnwanted(linking: Linking) {
     const path = join(dir, name);
     try {
       const current = lstat(path);
-      if (current?.isSymbolicLink() && samePath(linkTarget(path), record.target)) {
+      if (current?.isSymbolicLink() && matchesLink(record, linkTarget(path))) {
         if (!dryRun) removeLink(path);
         report.removed.push(name);
       } else if (
