@@ -438,6 +438,20 @@ describe("the sync engine under another program's name", () => {
     return { former, record, after, withReplacement, removed };
   }
 
+  it("keeps a link the user put in place of a copy in a former folder", async () => {
+    const { former, after, removed } = await formerSkills("copy");
+    const path = join(former, "note");
+    const source = join(root, "mine", "skills", "note");
+    rmSync(path, { recursive: true });
+    symlinkSync(source, path, "junction");
+
+    for (const dryRun of [true, false]) {
+      const report = await sync(places, after, { dryRun });
+      expect(removed(report)).toEqual([]);
+      expect(realpathSync(path)).toBe(source);
+    }
+  });
+
   it("keeps a skill in a former folder while the folder that replaced it has no usable copy", async () => {
     const { former, withReplacement: after } = await formerSkills("link", {
       "blocked/SKILL.md": skillMd("blocked", "blocked body"),
