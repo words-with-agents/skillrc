@@ -539,21 +539,24 @@ export function replaceIfUnchanged(
   // copy; the umask can only narrow the mode, which fchmod restores.
   const temp = `${target}.${places.program}-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(temp, "wx", mode ?? 0o600);
+  let replaced = false;
   try {
-    if (mode !== undefined) fchmodSync(fd, mode);
-    writeFileSync(fd, text);
+    try {
+      if (mode !== undefined) fchmodSync(fd, mode);
+      writeFileSync(fd, text);
+    } finally {
+      closeSync(fd);
+    }
+    step?.();
+    // A program that writes the file without the lock, between this read and the rename, loses its
+    // write: a narrow window this check can't close.
+    if (readText(target) !== snapshot) return false;
+    renameSync(temp, target);
+    replaced = true;
+    return true;
   } finally {
-    closeSync(fd);
+    if (!replaced) rmSync(temp, { force: true });
   }
-  step?.();
-  // A program that writes the file without the lock, between this read and the rename, loses its
-  // write: a narrow window this check can't close.
-  if (readText(target) !== snapshot) {
-    rmSync(temp, { force: true });
-    return false;
-  }
-  renameSync(temp, target);
-  return true;
 }
 
 /**
