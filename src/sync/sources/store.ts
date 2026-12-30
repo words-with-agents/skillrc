@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import { isDiagnostic, resolveSource, type SkillSource } from "skills";
-import { skillsFetch } from "../skills-fetch.ts";
 import { git } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
@@ -10,7 +9,6 @@ import {
   copyResolved,
   hashDir,
   type Hashes,
-  isRecord,
   listFiles,
   parseNpmSpec,
   recoverReplaced,
@@ -310,39 +308,6 @@ function earlierPackages(cache: string, spec: string, current: string): string[]
     .filter((name) => name.startsWith(prefix) && !name.endsWith(".tmp"))
     .map((name) => join(cache, name))
     .filter((dir) => dir !== current);
-}
-
-/**
- * The skills a well-known index lists, read directly so skills it rejected or failed to download
- * can be reported, each with the URL its downloads start with: its archive (v0.2) or its folder
- * (v0.1).
- */
-export async function indexEntries(
-  url: string,
-): Promise<{ name: string; at: string }[] | undefined> {
-  const base = url.replace(/\/$/, "");
-  for (const path of [".well-known/agent-skills/index.json", ".well-known/skills/index.json"]) {
-    try {
-      const file = `${base}/${path}`;
-      const response = await skillsFetch(file, { signal: AbortSignal.timeout(15_000) });
-      if (!response.ok) continue;
-      const index: unknown = await response.json();
-      if (!isRecord(index) || !Array.isArray(index.skills)) continue;
-      return index.skills.flatMap((entry: unknown) => {
-        if (!isRecord(entry) || typeof entry.name !== "string") return [];
-        let at = `${base}/${posix.dirname(path)}/${entry.name}/`;
-        try {
-          if (typeof entry.url === "string") at = new URL(entry.url, file).toString();
-        } catch {
-          // An entry url that does not parse leaves the folder address built above.
-        }
-        return [{ name: entry.name, at }];
-      });
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
 }
 
 /** The skills already in the store, used offline and when a fetch fails. */

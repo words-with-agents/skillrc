@@ -98,7 +98,7 @@ export function lookForEdits(
 /**
  * A skill the index still lists that did not come through, because its download stalled or failed
  * or `skills` refused its archive, is no deletion: its last good copy stays, in `heldBack`, and a
- * failed download is an error naming it. When the index could not be read again to tell, every
+ * failed download is an error naming it. Without a readable index, every
  * skill that did not come through stays.
  */
 export function heldBackFromIndex(
@@ -127,7 +127,7 @@ export function heldBackFromIndex(
   const keep = (name: string) => {
     const kept =
       state.skills[name] !== undefined && existsSync(storePaths(ctx.storeDir, name).live);
-    if (kept) heldBack.add(name);
+    if (kept || Object.hasOwn(state.pending, name)) heldBack.add(name);
     return kept ? "it keeps its last good copy" : "it is not installed";
   };
   if (!listed) {
@@ -137,7 +137,7 @@ export function heldBackFromIndex(
     for (const name of lost) keep(name);
     if (lost.length > 0)
       out.warnings.push(
-        `${source.id}: the index could not be read again to tell whether it still lists ${lost.join(", ")}, so they keep their last good copies`,
+        `${source.id}: could not confirm whether the index still lists ${lost.join(", ")}, so they keep their last good copies`,
       );
     return;
   }

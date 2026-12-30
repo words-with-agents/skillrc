@@ -1935,6 +1935,107 @@ it("leaves global fetch alone during overlapping index syncs", async () => {
   }
 });
 
+it.each(["agent-skills", "skills"])(
+  "keeps a failed download from the %s index, then retries it",
+  async (index) => {
+    const routes: Routes = new Map();
+    const publish = (version: string) =>
+      serveIndexV2(
+        routes,
+        ["alpha", "bravo"].map((name) => ({
+          name,
+          files: { "SKILL.md": skillMd(name, version) },
+        })),
+      );
+    const current = plan([
+      {
+        kind: "index",
+        id: "site",
+        index: "https://site.example/",
+        update: "auto",
+        origin: planFile,
+      },
+    ]);
+    const engine = host(() => current);
+    const read = (name: string) => readFileSync(join(target, name, "SKILL.md"), "utf8");
+    let reads = 0;
+    let truncated = false;
+    let alternate: Routes | undefined;
+    vi.stubGlobal("fetch", (async (input) => {
+      const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+      if (index === "skills" && path.endsWith("/agent-skills/index.json")) {
+        const first: Routes = new Map();
+        serveIndexV2(first, [{ name: "gone", files: { "SKILL.md": skillMd("gone") } }]);
+        return new Response(String(first.get(path)!.body));
+      }
+      const route = (path.includes("/skills/") ? (alternate ?? routes) : routes).get(
+        path.replace("/skills/", "/agent-skills/"),
+      );
+      if (!route) return new Response(null, { status: 404 });
+      if (typeof route.body === "string") {
+        if (path.endsWith(`/${index}/index.json`)) reads++;
+        return new Response(route.body, { headers: { "content-type": route.type } });
+      }
+      if (truncated && path.endsWith("/bravo.tar.gz")) {
+        // The next index drops bravo while this sync is still downloading it.
+        serveIndexV2(routes, [{ name: "alpha", files: { "SKILL.md": skillMd("alpha", "v2") } }]);
+        return new Response(Uint8Array.from(route.body.slice(0, 20)));
+      }
+      return new Response(Uint8Array.from(route.body), { headers: { "content-type": route.type } });
+    }) satisfies typeof fetch);
+    try {
+      publish("v1");
+      expect((await sync(places, engine)).ok).toBe(true);
+      publish("v2");
+      truncated = true;
+      const cut = await sync(places, engine);
+      expect(cut.ok).toBe(false);
+      expect(read("alpha")).toBe(skillMd("alpha", "v2"));
+      expect(read("bravo")).toBe(skillMd("bravo", "v1"));
+      truncated = false;
+      publish("v2");
+      expect((await sync(places, engine)).ok).toBe(true);
+      expect(read("bravo")).toBe(skillMd("bravo", "v2"));
+      expect((await sync(places, engine)).sources[0]?.status).toBe("unchanged");
+      expect(reads).toBe(4);
+
+      if (index === "agent-skills") {
+        const fallback: Routes = new Map();
+        serveIndexV2(fallback, [{ name: "alpha", files: { "SKILL.md": skillMd("alpha", "v3") } }]);
+        serveIndexV2(routes, [{ name: "bravo", files: { "SKILL.md": skillMd("bravo", "v3") } }]);
+        routes.delete("/.well-known/agent-skills/bravo.tar.gz");
+        alternate = fallback;
+        const partial = await sync(places, engine);
+        expect(read("alpha")).toBe(skillMd("alpha", "v3"));
+        expect(read("bravo")).toBe(skillMd("bravo", "v2"));
+        expect(partial.ok).toBe(false);
+
+        const site = current.sources[0]!;
+        if (site.kind !== "index") throw new Error("expected an index source");
+        site.update = "review";
+        serveIndexV2(
+          routes,
+          ["alpha", "bravo", "charlie"].map((name) => ({
+            name,
+            files: { "SKILL.md": skillMd(name, name === "alpha" ? "v3" : "v2") },
+          })),
+        );
+        const pending = (await sync(places, engine)).sources[0]!.pending;
+        expect(pending.map(({ skill }) => skill)).toEqual(["charlie"]);
+        serveIndexV2(routes, [
+          { name: "charlie", files: { "SKILL.md": skillMd("charlie", "v3") } },
+        ]);
+        routes.delete("/.well-known/agent-skills/charlie.tar.gz");
+        const retry = await sync(places, engine);
+        expect(retry.sources[0]!.pending).toContainEqual(pending[0]);
+        expect(retry.ok).toBe(false);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("keeps the previous index skill and state when staging times out", async () => {
   const routes: Routes = new Map();
   vi.stubGlobal("fetch", ((input) => {
