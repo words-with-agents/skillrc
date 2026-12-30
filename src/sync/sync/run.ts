@@ -211,6 +211,7 @@ export async function syncSources(run: Run) {
     run.prefetchClone = prefetchClones(
       run.places,
       run.loaded.sources,
+      () => prefetch.drain(),
       (source) => fetchedNow(run, source) && recoveryError(run, source) === undefined,
     );
   // Edits adopted from file copies and the host's notes are in the state before any source is.

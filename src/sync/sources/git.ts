@@ -287,6 +287,9 @@ export function prefetchGitSources(
       inOrder.set(key, { from: source, clone });
       return clone;
     },
+    async drain() {
+      while (active.size) await Promise.all(active);
+    },
     async finish() {
       controller.abort();
       for (const job of jobs.splice(0)) job.reject(signal.reason);

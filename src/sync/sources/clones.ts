@@ -81,6 +81,7 @@ async function separateClones(sources: readonly Source[]): Promise<CloneSource[]
 export function prefetchClones(
   places: Places,
   sources: readonly Source[],
+  drainGit: () => Promise<void>,
   wanted: (source: CloneSource) => boolean,
 ) {
   const controller = new AbortController();
@@ -121,11 +122,9 @@ export function prefetchClones(
   return {
     take: async (source: CloneSource) => {
       const { run } = await started;
-      const attempt = ahead.get(source);
-      if (!attempt) return undefined;
-      const result = await attempt;
+      const result = await ahead.get(source);
       // A server that refused concurrent connections can refuse the retry for the same reason.
-      if (!result) await run;
+      if (!result && wanted(source)) await Promise.all([run, drainGit()]);
       return result;
     },
     async finish() {

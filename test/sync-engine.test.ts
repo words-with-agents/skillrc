@@ -3171,18 +3171,34 @@ sh -c "$2"
     expect(warm).toMatchObject({ fetches: 4, most: 1 });
   });
 
-  it("waits for the last download before retrying the first clone", async () => {
-    repository("a");
-    repository("b");
-    transport(`case "$2" in
+  it.each(["clone", "git"])(
+    "waits for the last %s download before retrying the first clone",
+    async (kind) => {
+      repository("a");
+      if (kind === "clone") repository("b");
+      else {
+        const remote = upstream("b", { [file("b")]: skillMd("b", "one") });
+        sources.push(vendored("b", `ssh://git@example.test${remote.url}`));
+      }
+      transport(`case "$2" in
       *'/b.git'*) touch '${root}/started'; sleep 1;;
       *'/a.git'*)
         while [ ! -f '${root}/started' ]; do sleep 0.01; done
         [ "$(ls '${root}/running' | wc -l)" -gt 1 ] && exit 1;;
     esac`);
-    const { report, fetches } = await run();
-    expect(report.errors).toEqual([]);
-    expect(fetches).toBe(3);
+      const { report, fetches } = await run();
+      expect(report.errors).toEqual([]);
+      expect(fetches).toBe(3);
+    },
+  );
+
+  it("downloads shared clones alone alongside independent sources", async () => {
+    const shared = repository("a");
+    sources.push({ ...shared.source, id: "same" });
+    repository("b");
+    const result = await run();
+    expect(result.report.errors).toEqual([]);
+    expect(result.most).toBe(1);
   });
 
   it("tries again alone what failed while others ran, and keeps failures apart", async () => {
