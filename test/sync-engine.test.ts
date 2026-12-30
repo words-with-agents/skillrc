@@ -1960,6 +1960,7 @@ it.each(["agent-skills", "skills"])(
     const read = (name: string) => readFileSync(join(target, name, "SKILL.md"), "utf8");
     let reads = 0;
     let truncated = false;
+    let alternate: Routes | undefined;
     vi.stubGlobal("fetch", (async (input) => {
       const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
       if (index === "skills" && path.endsWith("/agent-skills/index.json")) {
@@ -1967,7 +1968,9 @@ it.each(["agent-skills", "skills"])(
         serveIndexV2(first, [{ name: "gone", files: { "SKILL.md": skillMd("gone") } }]);
         return new Response(String(first.get(path)!.body));
       }
-      const route = routes.get(path.replace("/skills/", "/agent-skills/"));
+      const route = (path.includes("/skills/") ? (alternate ?? routes) : routes).get(
+        path.replace("/skills/", "/agent-skills/"),
+      );
       if (!route) return new Response(null, { status: 404 });
       if (typeof route.body === "string") {
         if (path.endsWith(`/${index}/index.json`)) reads++;
@@ -1995,6 +1998,18 @@ it.each(["agent-skills", "skills"])(
       expect(read("bravo")).toBe(skillMd("bravo", "v2"));
       expect((await sync(places, engine)).sources[0]?.status).toBe("unchanged");
       expect(reads).toBe(4);
+
+      if (index === "agent-skills") {
+        const fallback: Routes = new Map();
+        serveIndexV2(fallback, [{ name: "alpha", files: { "SKILL.md": skillMd("alpha", "v3") } }]);
+        serveIndexV2(routes, [{ name: "bravo", files: { "SKILL.md": skillMd("bravo", "v3") } }]);
+        routes.delete("/.well-known/agent-skills/bravo.tar.gz");
+        alternate = fallback;
+        const partial = await sync(places, engine);
+        expect(read("alpha")).toBe(skillMd("alpha", "v3"));
+        expect(read("bravo")).toBe(skillMd("bravo", "v2"));
+        expect(partial.ok).toBe(false);
+      }
     } finally {
       vi.unstubAllGlobals();
     }

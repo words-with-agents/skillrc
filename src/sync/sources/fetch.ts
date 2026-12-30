@@ -75,10 +75,10 @@ export async function syncVendored(
   // `skills` downloads and unpacks an index's archives itself, with no limit on either.
   const refused: string[] = [];
   const mismatched = new Map<string, string>();
-  const budget = indexBudget(ctx.places);
+  const budget = indexBudget(ctx.places, state);
   const network = source.via === undefined ? globalThis.fetch : guardedFetch(teamUrlProblem);
   const capped = createCappedFetch(ctx.places, refused, budget, network);
-  const checked = digestFetch(capped, mismatched);
+  const checked = digestFetch(capped, mismatched, refused);
   const signal = ctx.signal;
   const out = await withSkillsFetch(
     (input, init) => {
@@ -108,11 +108,14 @@ type IndexEntries = { name: string; at: string }[];
  * skill that lists too many or too deep is refused before any is fetched; an archive is measured
  * unpacked. A refused skill's name goes into `skipped`, with why.
  */
-function indexBudget(places: Places): FetchBudget & {
+function indexBudget(
+  places: Places,
+  state: SourceState,
+): FetchBudget & {
   skipped: Map<string, string>;
   listed?: IndexEntries;
 } {
-  let listed: IndexEntries | undefined;
+  const attempted = new Set<IndexEntries>();
   const skipped = new Map<string, string>();
   type Download = { name: string; entries: IndexEntries };
   const archives = new Map<string, Download>();
@@ -179,14 +182,23 @@ function indexBudget(places: Places): FetchBudget & {
   return {
     skipped,
     get listed() {
-      return listed;
+      const snapshots = [...attempted];
+      const current = snapshots.pop();
+      if (!current || !snapshots.length) return current;
+      // A fallback may omit installed skills whose primary downloads all failed.
+      const names = new Set(current.map(({ name }) => name));
+      return current.concat(
+        snapshots
+          .flat()
+          .filter(({ name }) => Object.hasOwn(state.skills, name) && !names.has(name)),
+      );
     },
     before(url) {
       const download = skillOf(url);
       if (!download) return undefined;
       // Discovery tries the next index only if all downloads from this one fail.
       // Reading the index again could mistake a failed download for a removal.
-      listed = download.entries;
+      attempted.add(download.entries);
       const why = skipped.get(download.name);
       return why === undefined ? undefined : `was refused: ${why}`;
     },
@@ -265,14 +277,23 @@ function* archiveFiles(
  * mismatched archive reads as a failed download instead, which drops only its skill, and its name
  * goes into `mismatched` with the digest received.
  */
-function digestFetch(original: typeof fetch, mismatched: Map<string, string>): typeof fetch {
+function digestFetch(
+  original: typeof fetch,
+  mismatched: Map<string, string>,
+  refused: string[],
+): typeof fetch {
   const expected = new Map<string, { name: string; digest: string }>();
   return async (input, init) => {
     const response = await original(input, init);
     const url = input instanceof Request ? input.url : String(input);
     const path = urlPath(url);
     const listed = expected.get(url);
-    if (!response.ok || (!listed && !INDEX_FILE.test(path))) return response;
+    if (!response.ok) {
+      // A missing discovery endpoint is normal, a missing skill download is a failure.
+      if (!INDEX_FILE.test(path)) refused.push(`${url}: HTTP ${response.status}`);
+      return response;
+    }
+    if (!listed && !INDEX_FILE.test(path)) return response;
     const body = new Uint8Array(await response.arrayBuffer());
     if (listed) {
       const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
