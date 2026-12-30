@@ -127,7 +127,7 @@ export function heldBackFromIndex(
   const keep = (name: string) => {
     const kept =
       state.skills[name] !== undefined && existsSync(storePaths(ctx.storeDir, name).live);
-    if (kept) heldBack.add(name);
+    if (kept || Object.hasOwn(state.pending, name)) heldBack.add(name);
     return kept ? "it keeps its last good copy" : "it is not installed";
   };
   if (!listed) {

@@ -2009,6 +2009,26 @@ it.each(["agent-skills", "skills"])(
         expect(read("alpha")).toBe(skillMd("alpha", "v3"));
         expect(read("bravo")).toBe(skillMd("bravo", "v2"));
         expect(partial.ok).toBe(false);
+
+        const site = current.sources[0]!;
+        if (site.kind !== "index") throw new Error("expected an index source");
+        site.update = "review";
+        serveIndexV2(
+          routes,
+          ["alpha", "bravo", "charlie"].map((name) => ({
+            name,
+            files: { "SKILL.md": skillMd(name, name === "alpha" ? "v3" : "v2") },
+          })),
+        );
+        const pending = (await sync(places, engine)).sources[0]!.pending;
+        expect(pending.map(({ skill }) => skill)).toEqual(["charlie"]);
+        serveIndexV2(routes, [
+          { name: "charlie", files: { "SKILL.md": skillMd("charlie", "v3") } },
+        ]);
+        routes.delete("/.well-known/agent-skills/charlie.tar.gz");
+        const retry = await sync(places, engine);
+        expect(retry.sources[0]!.pending).toContainEqual(pending[0]);
+        expect(retry.ok).toBe(false);
       }
     } finally {
       vi.unstubAllGlobals();

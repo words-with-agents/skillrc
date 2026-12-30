@@ -185,12 +185,16 @@ function indexBudget(
       const snapshots = [...attempted];
       const current = snapshots.pop();
       if (!current || !snapshots.length) return current;
-      // A fallback may omit installed skills whose primary downloads all failed.
+      // A fallback may omit installed or pending skills whose primary downloads all failed.
       const names = new Set(current.map(({ name }) => name));
       return current.concat(
         snapshots
           .flat()
-          .filter(({ name }) => Object.hasOwn(state.skills, name) && !names.has(name)),
+          .filter(
+            ({ name }) =>
+              (Object.hasOwn(state.skills, name) || Object.hasOwn(state.pending, name)) &&
+              !names.has(name),
+          ),
       );
     },
     before(url) {
