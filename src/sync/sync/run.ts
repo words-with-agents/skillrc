@@ -21,6 +21,7 @@ import type { Report } from "../report.ts";
 import { claudePluginName } from "../../definitions/index.ts";
 import {
   failedResult,
+  prefetchClones,
   prefetchGitSources,
   prefetchNpmSources,
   type SourceResult,
@@ -74,6 +75,7 @@ export interface Session {
   doing: string;
   prefetch?: ReturnType<typeof prefetchGitSources>;
   prefetchNpm?: ReturnType<typeof prefetchNpmSources>;
+  prefetchClone?: ReturnType<typeof prefetchClones>;
 }
 
 /** The state of one sync run, which its phases read and fill in. */
@@ -173,6 +175,7 @@ async function fetchSource(
     cacheDir: run.cacheDir,
     fetchGit: prefetch.fetch,
     fetchNpm: prefetchNpm.fetch,
+    cloneAhead: run.prefetchClone?.take,
     storeDir: placePaths(run.places).store(source.id),
     now: run.startedAt,
     fileLinks: run.state.links,
@@ -186,13 +189,14 @@ async function fetchSource(
   }
 }
 
-/** Fetches every source of the plan, one after the other, saving state as each changes it. */
+/** Syncs every source of the plan, one after the other, saving state as each changes it. */
 export async function syncSources(run: Run) {
   const prefetch = prefetchGitSources(
     run.places,
     run.loaded.sources.filter((source) => fetchedNow(run, source)),
     run.cacheDir,
     run.dryRun,
+    () => run.prefetchClone?.drain(),
   );
   run.prefetch = prefetch;
   const prefetchNpm = prefetchNpmSources(
@@ -204,6 +208,13 @@ export async function syncSources(run: Run) {
     run.signal,
   );
   run.prefetchNpm = prefetchNpm;
+  if (!run.dryRun)
+    run.prefetchClone = prefetchClones(
+      run.places,
+      run.loaded.sources,
+      () => prefetch.drain(),
+      (source) => fetchedNow(run, source) && recoveryError(run, source) === undefined,
+    );
   // Edits adopted from file copies and the host's notes are in the state before any source is.
   if (!run.dryRun) run.stateFile.checkpoint();
   for (const source of run.loaded.sources) {

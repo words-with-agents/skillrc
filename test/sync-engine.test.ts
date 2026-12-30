@@ -3079,3 +3079,212 @@ describe("what counts as a change of a local skill", () => {
     expect(readFileSync(copied, "utf8")).toBe("two\n");
   });
 });
+
+// The transports are shell scripts.
+describe.skipIf(process.platform === "win32")("several working clones", () => {
+  const file = (name: string) => `skills/${name}/SKILL.md`;
+  let log: string;
+  let engine: SyncHost;
+  let sources: Source[];
+
+  /** A repository reached over `transport`, and its working clone at `path`. */
+  function repository(name: string, path = join(root, "work", name)) {
+    const remote = upstream(name, { [file(name)]: skillMd(name, "one") });
+    const source: Source = {
+      kind: "clone",
+      id: name,
+      git: `ssh://git@example.test${remote.url}`,
+      path,
+      adopt: false,
+      followLinks: false,
+      update: "auto",
+      origin: planFile,
+    };
+    sources.push(source);
+    return { ...remote, source, path };
+  }
+
+  /** Runs `body` with `$running`, how many transports run now, and logs that number. */
+  function transport(body = "") {
+    const script = join(root, "transport");
+    writeFileSync(
+      script,
+      `#!/bin/sh
+mkdir -p '${root}/running'
+: > '${root}/running/'$$
+trap 'rm -f "${root}/running/"$$' EXIT
+running=$(ls '${root}/running' | wc -l | tr -d ' ')
+echo $running >> '${log}'
+${body}
+sleep 0.3
+sh -c "$2"
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("GIT_SSH_COMMAND", script);
+    vi.stubEnv("GIT_SSH_VARIANT", "simple");
+  }
+
+  const run = async (options?: Parameters<typeof sync>[2]) => {
+    write(log, "");
+    const report = await sync(places, engine, options);
+    const running = readFileSync(log, "utf8").split("\n").filter(Boolean).map(Number);
+    return { report, fetches: running.length, most: Math.max(0, ...running) };
+  };
+
+  beforeEach(() => {
+    log = join(root, "log");
+    sources = [];
+    engine = host(() => plan(sources));
+    transport();
+  });
+
+  it("clones and fetches four at a time, and reports them in source order", async () => {
+    const names = ["a", "b", "c", "d", "e", "f"];
+    const remotes = names.map((name) => repository(name));
+    const cold = await run();
+    expect(cold).toMatchObject({ fetches: 6, most: 4 });
+    expect(cold.report.errors).toEqual([]);
+    expect(cold.report.sources).toMatchObject(names.map((id) => ({ id, status: "installed" })));
+    expect(readdirSync(join(root, "work")).sort()).toEqual(names);
+
+    remotes[4]!.commit({ [file("e")]: skillMd("e", "two") });
+    const warm = await run();
+    expect(warm).toMatchObject({ fetches: 6, most: 4 });
+    expect(warm.report.sources).toMatchObject(
+      names.map((id) => ({ id, status: id === "e" ? "updated" : "unchanged" })),
+    );
+    expect(git(remotes[4]!.path, "rev-parse", "HEAD")).toBe(remotes[4]!.head());
+  });
+
+  it("fetches from a local working clone after it fast-forwards", async () => {
+    const a = repository("a");
+    const path = join(root, "work", "b");
+    sources.push({ ...a.source, id: "b", path, git: a.path });
+    expect((await run()).report.errors).toEqual([]);
+    a.commit({ [file("a")]: skillMd("a", "two") });
+    expect((await run()).report.errors).toEqual([]);
+    expect(git(path, "rev-parse", "HEAD")).toBe(a.head());
+  });
+
+  it("never runs two at once in one folder, nested folders or worktrees", async () => {
+    const main = repository("main");
+    repository("nested", join(main.path, "vendor", "nested"));
+    sources.push({ ...main.source, id: "same" });
+    expect((await run()).most).toBe(1);
+
+    const tree = join(root, "tree");
+    git(main.path, "worktree", "add", "--quiet", "--track", "-b", "side", tree, "origin/main");
+    sources.push({ ...main.source, id: "tree", path: tree });
+    const warm = await run();
+    expect(warm.report.errors).toEqual([]);
+    expect(warm).toMatchObject({ fetches: 4, most: 1 });
+  });
+
+  it.each(["clone", "git", "vendored first"])(
+    "isolates retries when downloads overlap (%s)",
+    async (kind) => {
+      for (const name of ["a", "b"]) {
+        if (kind === (name === "a" ? "vendored first" : "git")) {
+          const remote = upstream(name, { [file(name)]: skillMd(name, "one") });
+          sources.push(vendored(name, `ssh://git@example.test${remote.url}`));
+        } else repository(name);
+      }
+      transport(`case "$2" in
+      *'/b.git'*) touch '${root}/started'; sleep 1;;
+      *'/a.git'*)
+        while [ ! -f '${root}/started' ]; do sleep 0.01; done
+        [ "$(ls '${root}/running' | wc -l)" -gt 1 ] && exit 1;;
+    esac`);
+      const { report, fetches } = await run();
+      expect(report.errors).toEqual([]);
+      expect(fetches).toBe(3);
+    },
+  );
+
+  it("downloads shared clones alone alongside independent sources", async () => {
+    const shared = repository("a");
+    sources.push({ ...shared.source, id: "same" });
+    repository("b");
+    const result = await run();
+    expect(result.report.errors).toEqual([]);
+    expect(result.most).toBe(1);
+  });
+
+  it("tries again alone what failed while others ran, and keeps failures apart", async () => {
+    const names = ["a", "b", "c", "d"];
+    const remotes = names.map((name) => repository(name));
+    // As an SSH server that refuses connections over its limit.
+    transport(`[ $running -gt 1 ] && exit 1`);
+    const refused = await run();
+    expect(refused.report.errors).toEqual([]);
+    expect(refused.fetches).toBeGreaterThan(4);
+
+    transport(`case "$2" in *'/b.git'*) echo 'no access' >&2; exit 1;; esac`);
+    for (const [i, remote] of remotes.entries())
+      remote.commit({ [file(names[i]!)]: skillMd(names[i]!, "two") });
+    const { report } = await run();
+    expect(report.sources.map(({ status }) => status)).toEqual([
+      "updated",
+      "error",
+      "updated",
+      "updated",
+    ]);
+    expect(report.errors).toEqual([expect.stringContaining("no access")]);
+    expect(report.skills.names).toEqual(names);
+  });
+
+  it("names the clone's own folder in the error of a first clone", async () => {
+    const { source, path } = repository("a", join(root, "work", "$&"));
+    transport("exit 1");
+    const { report } = await run();
+    expect(report.errors).toEqual([expect.stringContaining(`${source.git} ${path} failed`)]);
+    expect(readdirSync(dirname(path))).toEqual([]);
+  });
+
+  it("downloads nothing for a folder that is in the way", async () => {
+    const { path } = repository("a");
+    write(join(path, "notes.md"), "mine");
+    const { report, fetches } = await run();
+    expect(report.errors).toEqual([expect.stringContaining("exists and is not a git repository")]);
+    expect(fetches).toBe(0);
+  });
+
+  it("stops every clone with the sync and leaves unrelated siblings alone", async () => {
+    const names = ["a", "b", "c", "d", "e"];
+    for (const name of names) repository(name);
+    transport(`echo $$ >> '${root}/pids'; exec sleep 50`);
+    vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "2500");
+    await expect(run()).rejects.toThrow("while fetching a");
+    vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", undefined);
+    const pids = readFileSync(join(root, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(pids).toHaveLength(4);
+    const alive = () =>
+      pids.filter((pid) => spawnSync("ps", ["-o", "stat=", "-p", `${pid}`]).stdout.length > 0);
+    await vi.waitFor(() => expect(alive()).toEqual([]));
+    expect(readdirSync(join(root, "work"))).toEqual([]);
+
+    const sibling = `.a.${PROGRAM}-clone`;
+    const notes = join(root, "work", sibling, "notes.md");
+    write(notes, "mine");
+    rmSync(join(root, "running"), { recursive: true });
+    transport();
+    const { report } = await run();
+    expect(report.sources).toMatchObject(names.map((id) => ({ id, status: "installed" })));
+    expect(readdirSync(join(root, "work")).sort()).toEqual([sibling, ...names]);
+    await run();
+    expect(readFileSync(notes, "utf8")).toBe("mine");
+  });
+
+  it("clones and fetches nothing in a dry run or offline", async () => {
+    const existing = repository("a");
+    await run();
+    existing.commit({ [file("a")]: skillMd("a", "two") });
+    const tracked = git(existing.path, "rev-parse", "origin/main");
+    repository("b");
+    await run({ dryRun: true });
+    expect((await run({ offline: true })).fetches).toBe(0);
+    expect(git(existing.path, "rev-parse", "origin/main")).toBe(tracked);
+    expect(readdirSync(join(root, "work"))).toEqual(["a"]);
+  });
+});

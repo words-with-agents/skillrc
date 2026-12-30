@@ -208,6 +208,7 @@ export function prefetchGitSources(
   sources: Source[],
   cacheDir: string,
   dryRun: boolean,
+  drainClones: () => Promise<boolean> | undefined,
 ) {
   const byCache = new Map<string, GitSource | null>();
   for (const source of sources) {
@@ -259,6 +260,9 @@ export function prefetchGitSources(
   for (const [key, source] of byCache) {
     if (source) fetches.set(key, enqueue(source, false));
   }
+  async function drain() {
+    while (active.size) await Promise.all(active);
+  }
   const fetchOrRetry = async (
     source: GitSource | CloneSource,
     key: string,
@@ -267,7 +271,12 @@ export function prefetchGitSources(
     try {
       return await (shared ?? enqueue(source, true));
     } catch (error) {
-      if (signal.aborted || !(error instanceof GitError) || !hasControllingTerminal()) throw error;
+      if (signal.aborted || !(error instanceof GitError)) throw error;
+      // A concurrent clone can cost a connection slot even without an interactive terminal.
+      const hadClones = await drainClones();
+      if (!hadClones && !hasControllingTerminal()) throw error;
+      if (hadClones) await drain();
+      signal.throwIfAborted();
       const retry = (shared && foreground.get(key)) || fetchGitSource(places, source, cacheDir);
       if (shared) foreground.set(key, retry);
       return retry;
@@ -287,6 +296,7 @@ export function prefetchGitSources(
       inOrder.set(key, { from: source, clone });
       return clone;
     },
+    drain,
     async finish() {
       controller.abort();
       for (const job of jobs.splice(0)) job.reject(signal.reason);

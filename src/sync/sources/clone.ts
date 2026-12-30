@@ -1,5 +1,14 @@
-import { existsSync, lstatSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { isNativeError } from "node:util/types";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
@@ -47,6 +56,7 @@ export async function syncClone(
 ): Promise<SourceResult> {
   const out = result(source, "unchanged");
   const dir = source.path;
+  const ahead = await ctx.cloneAhead?.(source);
   if (!existsSync(join(dir, ".git"))) {
     if (ctx.offline) {
       out.status = "offline";
@@ -80,7 +90,8 @@ export async function syncClone(
     try {
       if (lstatSync(dir, { throwIfNoEntry: false }))
         throw new Error(`${dir} exists and is not a git repository`);
-      await cloneAt(source, dir);
+      if (ahead?.error) throw ahead.error;
+      (ahead?.temp ?? (await cloneBeside(ctx.places, source))).install();
       await nameClashes(ctx.places, source, dir, out.warnings, true);
       out.status = "installed";
       out.to = await gitOut(["rev-parse", "HEAD"], dir);
@@ -98,7 +109,7 @@ export async function syncClone(
       if (!state.commit) out.changed = await gitFiles(["ls-files", "-z"], dir);
       const clashes = await nameClashes(ctx.places, source, dir, out.warnings, !ctx.dryRun);
       if (ctx.offline) out.status = "offline";
-      else await updateClone(source, dir, before, ctx, out, clashes);
+      else await updateClone(source, dir, before, ctx, out, clashes, ahead?.fetched);
     } catch (error) {
       // The clone is still on disk (git may be missing or broken): keep linking what it has.
       out.status = "error";
@@ -112,6 +123,41 @@ export async function syncClone(
   state.fetchedAt = ctx.now;
   out.skills = await discoverInPlace(ctx.places, source, dir, out.warnings);
   return out;
+}
+
+/** Keep a first clone private until its turn, even when another sync uses the same parent. */
+export async function cloneBeside(places: Places, source: CloneSource, runGit = git) {
+  const dir = source.path;
+  mkdirSync(dirname(dir), { recursive: true });
+  const scratch = mkdtempSync(join(dirname(dir), `.${places.program}-clone-`));
+  const temp = join(scratch, basename(dir));
+  let owned = true;
+  function dispose() {
+    if (!owned) return;
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
+    owned = false;
+  }
+  function failed(error: unknown): never {
+    dispose();
+    if (isNativeError(error)) error.message = error.message.replaceAll(temp, () => dir);
+    throw error;
+  }
+  try {
+    await cloneAt(source, temp, runGit);
+  } catch (error) {
+    failed(error);
+  }
+  return {
+    dispose,
+    install() {
+      try {
+        renameSync(temp, dir);
+      } catch (error) {
+        failed(error);
+      }
+      dispose();
+    },
+  };
 }
 
 /** Clones a working clone at its `ref`: a branch or tag, or else a commit, checked out detached. */
@@ -133,7 +179,7 @@ export async function cloneAt(source: Pick<CloneSource, "git" | "ref">, dir: str
   cloned = await clone();
   if (cloned.code !== 0) throw new GitError(["clone", "--", url, dir], cloned);
   try {
-    const commit = await findCommit(dir, ref, runGit);
+    const commit = await findCommit(dir, ref, runGit, true);
     if (!commit) throw new Error(`${url} has no branch, tag or commit ${ref}`);
     await runGit(["checkout", "--quiet", "--detach", commit], { cwd: dir });
   } catch (error) {
@@ -190,7 +236,12 @@ export async function confirmCloneSkills(
 }
 
 /** The commit a ref names in a clone, fetching it from origin when the clone does not have it. */
-async function findCommit(dir: string, ref: string, runGit = git): Promise<string | undefined> {
+async function findCommit(
+  dir: string,
+  ref: string,
+  runGit = git,
+  firstClone = false,
+): Promise<string | undefined> {
   const resolve = async () => {
     const found = await runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
       cwd: dir,
@@ -204,7 +255,8 @@ async function findCommit(dir: string, ref: string, runGit = git): Promise<strin
   if (ref.length !== 40) return undefined;
   const fetched = await runGit(["fetch", "--quiet", "--", "origin", ref], {
     cwd: dir,
-    allowFail: true,
+    // Existing clones can still try a full fetch. First clones need the failure for retry.
+    allowFail: !firstClone,
     timeoutMs: 300_000,
     keepTerminal: true,
   });
@@ -399,6 +451,21 @@ async function previewClone(
   if (source.update !== "review" || ctx.apply) out.previewLimitation = note;
 }
 
+/** The branch the checked-out one follows; a non-zero exit when there is none. */
+export const upstreamOf = (dir: string, runGit = git) =>
+  runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
+    cwd: dir,
+    allowFail: true,
+  });
+
+export const fetchUpstream = (dir: string, runGit = git) =>
+  runGit(["fetch", "--quiet"], {
+    cwd: dir,
+    allowFail: true,
+    timeoutMs: 300_000,
+    keepTerminal: true,
+  });
+
 async function updateClone(
   source: CloneSource,
   dir: string,
@@ -406,27 +473,20 @@ async function updateClone(
   ctx: SourceContext,
   out: SourceResult,
   clashes: Clashes,
+  fetchedAhead: Awaited<ReturnType<typeof git>> | undefined,
 ) {
   if (source.ref && isCommitRef(source.ref)) {
     const branch = await git(["symbolic-ref", "--quiet", "HEAD"], { cwd: dir, allowFail: true });
     if (branch.code !== 0) return updatePinned(source, source.ref, dir, before, ctx, out, clashes);
   }
-  const upstream = await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
-    cwd: dir,
-    allowFail: true,
-  });
+  const upstream = await upstreamOf(dir);
   if (upstream.code !== 0) {
     out.warnings.push(`${source.id}: the checked-out branch has no upstream, so it is not updated`);
     return;
   }
   const tracking = upstream.stdout.trim();
   if (ctx.dryRun) return previewClone(source, dir, before, tracking, ctx, out);
-  const fetched = await git(["fetch", "--quiet"], {
-    cwd: dir,
-    allowFail: true,
-    timeoutMs: 300_000,
-    keepTerminal: true,
-  });
+  const fetched = fetchedAhead ?? (await fetchUpstream(dir));
   if (fetched.code !== 0) {
     out.status = "error";
     out.error = `git fetch failed: ${fetched.stderr.trim()}`;
@@ -470,7 +530,7 @@ async function updateClone(
 }
 
 /** A `/`-separated path as macOS and Windows compare it. */
-const foldedPath = (path: string) => path.split("/").map(nameKey).join("/");
+export const foldedPath = (path: string) => path.split("/").map(nameKey).join("/");
 
 /** Files with uncommitted changes in a working clone, untracked ones too, but not `clashes`. */
 async function localEdits(dir: string, clashes: Clashes): Promise<Set<string>> {
