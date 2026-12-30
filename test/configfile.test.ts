@@ -431,6 +431,29 @@ describe("editConfigFile", () => {
     expect(editConfigFile(places(), file, () => [set("b", 2)])).toEqual({ changed: false });
   });
 
+  it("discards the interrupted copy and retries against the latest config", () => {
+    const dir = tempDir();
+    const file = join(dir, "config.jsonc");
+    const original = `{\n  // keep\n  "keep": true\n}\n`;
+    writeFileSync(file, original, { mode: 0o600 });
+    const step = () => {
+      throw new Error("interrupted");
+    };
+    expect(() => editConfigFile(places(), file, addGithub, { step })).toThrow("interrupted");
+    expect(read(file)).toBe(original);
+    expect(readdirSync(dir)).toEqual(["config.jsonc"]);
+
+    writeFileSync(file, original.replace("true", 'true, "other": 42'));
+    expect(editConfigFile(places(), file, addGithub)).toEqual({ changed: true });
+    expect(read(file)).toContain('// keep\n  "keep": true, "other": 42');
+    expect(readConfigFile(file).root).toEqual({
+      keep: true,
+      other: 42,
+      mcpServers: { github: server },
+    });
+    if (!isWindows) expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
   it.skipIf(isWindows)("keeps mode 0600, in the file and in its temporary copy", () => {
     const file = setup();
     chmodSync(file, 0o600);
