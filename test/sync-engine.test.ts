@@ -3157,6 +3157,16 @@ sh -c "$2"
     expect(git(remotes[4]!.path, "rev-parse", "HEAD")).toBe(remotes[4]!.head());
   });
 
+  it("fetches from a local working clone after it fast-forwards", async () => {
+    const a = repository("a");
+    const path = join(root, "work", "b");
+    sources.push({ ...a.source, id: "b", path, git: a.path });
+    expect((await run()).report.errors).toEqual([]);
+    a.commit({ [file("a")]: skillMd("a", "two") });
+    expect((await run()).report.errors).toEqual([]);
+    expect(git(path, "rev-parse", "HEAD")).toBe(a.head());
+  });
+
   it("never runs two at once in one folder, nested folders or worktrees", async () => {
     const main = repository("main");
     repository("nested", join(main.path, "vendor", "nested"));

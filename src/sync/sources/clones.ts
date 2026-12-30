@@ -1,9 +1,10 @@
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
-import { inside } from "../../io/index.ts";
+import { gitUrl, inside } from "../../io/index.ts";
 import type { CloneSource, Source } from "../plan.ts";
 import { cloneBeside, fetchUpstream, foldedPath, upstreamOf } from "./clone.ts";
 
@@ -56,10 +57,27 @@ async function gitFolders(source: Source): Promise<string[]> {
   }
 }
 
+/** A local remote may itself be waiting for its turn to fast-forward. */
+async function localOrigins(source: CloneSource): Promise<string[]> {
+  const existing = existsSync(join(source.path, ".git"));
+  const urls = existing
+    ? (await gitOut(["remote", "-v"], source.path))
+        .split("\n")
+        .flatMap((line) => line.match(/\t(.+) \(fetch\)$/)?.[1] ?? [])
+    : [gitUrl(source.git)];
+  const origins: string[] = [];
+  for (const url of urls) {
+    if (url.startsWith("file://")) origins.push(realFolder(fileURLToPath(url)));
+    else if (isAbsolute(url) || !/^[^/]+:/.test(url))
+      origins.push(realFolder(resolve(existing ? source.path : process.cwd(), url)));
+  }
+  return origins;
+}
+
 /** The working clones that share no folder with another source, so git can run in them any time. */
-async function separateClones(sources: readonly Source[]): Promise<CloneSource[]> {
+async function separateClones(sources: readonly Source[]) {
   const folders = await Promise.all(sources.map(gitFolders));
-  return sources.filter(
+  const separate = sources.filter(
     (source, i): source is CloneSource =>
       source.kind === "clone" &&
       !folders.some(
@@ -70,6 +88,7 @@ async function separateClones(sources: readonly Source[]): Promise<CloneSource[]
           ),
       ),
   );
+  return { separate, folders: folders.flat() };
 }
 
 /**
@@ -89,7 +108,12 @@ export function prefetchClones(
   const quiet: typeof git = (args, options) =>
     git(["-c", "credential.interactive=false", ...args], { ...options, signal });
 
-  const work = async (source: CloneSource): Promise<CloneAhead | undefined> => {
+  const work = async (source: CloneSource, folders: string[]): Promise<CloneAhead | undefined> => {
+    const origins = await localOrigins(source);
+    if (
+      origins.some((origin) => folders.some((path) => inside(path, origin) || inside(origin, path)))
+    )
+      return undefined;
     const dir = source.path;
     const started = performance.now();
     const slow = () => performance.now() - started > PROMPT_MS;
@@ -110,11 +134,11 @@ export function prefetchClones(
   };
 
   const ahead = new Map<Source, Promise<CloneAhead | undefined>>();
-  const started = separateClones(sources).then((separate) => {
+  const started = separateClones(sources).then(({ separate, folders }) => {
     const queue = separate.filter(wanted).map((source) => {
       const { promise, resolve } = Promise.withResolvers<CloneAhead | undefined>();
       ahead.set(source, promise);
-      return () => work(source).then(resolve, () => resolve(undefined));
+      return () => work(source, folders).then(resolve, () => resolve(undefined));
     });
     return { run: Promise.all(Array.from({ length: TOGETHER }, () => drain(queue))) };
   });
