@@ -86,8 +86,8 @@ export function parseItemId(id: string): { kind: ItemKind; path: string } | unde
   return isItemKind(kind) && at < id.length - 1 ? { kind, path: id.slice(at + 1) } : undefined;
 }
 
-/** Folders never looked in for files. */
-const SKIP_DIRS = new Set([".git", "node_modules"]);
+/** Folders never looked in for skills, files or changes: as in the `skills` package. */
+export const SKIP_DIRS = new Set([".git", "node_modules"]);
 /** The most files one kind of one source looks through. */
 const MAX_FILES = 20_000;
 

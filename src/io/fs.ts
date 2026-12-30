@@ -112,14 +112,22 @@ function mergeWorkspaces(places: Places, root: string) {
   };
 }
 
-/** sha256 of every file under `dir`, keyed by `/`-separated relative path. Links hash their target text. */
-export function hashDir(places: Places, dir: string, entries?: Map<string, Dirent>): Hashes {
+/**
+ * sha256 of every file under `dir`, keyed by `/`-separated relative path. Links hash their target
+ * text. Folders named in `skip` are left out at any depth.
+ */
+export function hashDir(
+  places: Places,
+  dir: string,
+  entries?: Map<string, Dirent>,
+  skip?: ReadonlySet<string>,
+): Hashes {
   const hashes = dict<string>();
   const excluded = mergeWorkspaces(places, dir);
   const walk = (current: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name);
-      if (entry.isDirectory() && excluded(path)) continue;
+      if (entry.isDirectory() && (skip?.has(entry.name) || excluded(path))) continue;
       const key = relative(dir, path).split(sep).join("/");
       entries?.set(key, entry);
       if (entry.isDirectory()) walk(path);
@@ -135,14 +143,14 @@ const sorted = (hashes: Hashes): Hashes =>
   dict(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 /** Every file and link under `dir`, as `/`-separated relative paths. */
-export function listFiles(places: Places, dir: string): string[] {
+export function listFiles(places: Places, dir: string, skip?: ReadonlySet<string>): string[] {
   const files: string[] = [];
   const excluded = mergeWorkspaces(places, dir);
   const walk = (current: string, prefix: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         const path = join(current, entry.name);
-        if (!excluded(path)) walk(path, `${prefix}${entry.name}/`);
+        if (!skip?.has(entry.name) && !excluded(path)) walk(path, `${prefix}${entry.name}/`);
       } else files.push(`${prefix}${entry.name}`);
     }
   };

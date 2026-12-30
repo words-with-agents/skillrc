@@ -60,7 +60,7 @@ Every source has `id`, `update` (`"auto" | "review"`), `origin`, and optional `v
 | `npm` | `npm`, `registry?`, `sendToken` | Registry tarball, vendored in store |
 | `index` | `index` | `/.well-known/agent-skills/index.json` or `/.well-known/skills/index.json`, vendored |
 | `clone` | `git`, `ref?`, `path`, `adopt`, `followLinks` | Working clone at `path` (fetch + fast-forward), linked in place; `followLinks: true` also follows links that lead out of the clone |
-| `local` | `local`, `adopt` | Local folder, linked in place. The first `clone` or `local` with `adopt: true` receives skills from `forkSkill` and `adoptSkill`. |
+| `local` | `local`, `adopt` | Local folder, linked in place. Changes inside `node_modules` and `.git` folders of a skill are not reported and run no hooks. The first `clone` or `local` with `adopt: true` receives skills from `forkSkill` and `adoptSkill`. |
 
 ## `SyncHost` and `AgentKinds`
 

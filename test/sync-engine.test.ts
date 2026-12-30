@@ -2979,3 +2979,103 @@ describe("a sync while an update is held", () => {
     expect(Object.keys(pending())).toEqual(["held"]);
   });
 });
+
+describe("what counts as a change of a local skill", () => {
+  const folder = () => join(root, "mine");
+  const inSkill = (file: string) => join(folder(), "skills/note", file);
+  const ran = () => join(root, "hook-ran");
+  const engine = () =>
+    host(() =>
+      plan([local("mine", folder())], {
+        hooks: [
+          {
+            name: "watch",
+            on: ["mine:**"],
+            run: `node -e "require('node:fs').writeFileSync(process.argv[1], '')" "${ran()}"`,
+          },
+        ],
+      }),
+    );
+
+  beforeEach(() => {
+    write(inSkill("SKILL.md"), skillMd("note"));
+    write(inSkill("node_modules/dep/index.js"), "one\n");
+    write(inSkill("scripts/node_modules/dep/index.js"), "one\n");
+    write(inSkill(".git/HEAD"), "ref: refs/heads/main\n");
+  });
+
+  it("leaves node_modules and .git unread, unrecorded and unreported", async () => {
+    await sync(places, engine());
+    expect(Object.keys(loadState(places).sources.mine!.skills.note!.hashes)).toEqual(["SKILL.md"]);
+    rmSync(ran());
+
+    write(inSkill("node_modules/dep/index.js"), "two\n");
+    write(inSkill("scripts/node_modules/other/index.js"), "new\n");
+    write(inSkill(".git/HEAD"), "ref: refs/heads/other\n");
+    const read: string[] = [];
+    const readDir = fs.readdirSync;
+    fs.readdirSync = new Proxy(readDir, {
+      apply(target, receiver, args) {
+        read.push(String(args[0]));
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    const readFile = fs.readFileSync;
+    fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
+      read.push(String(args[0]));
+      return readFile(...args);
+    }) as typeof readFile;
+    syncBuiltinESMExports();
+    let report: Report;
+    try {
+      report = await sync(places, engine());
+    } finally {
+      fs.readdirSync = readDir;
+      fs.readFileSync = readFile;
+      syncBuiltinESMExports();
+    }
+    expect(read).toContain(inSkill("SKILL.md"));
+    expect(read.filter((file) => /[\\/](?:node_modules|\.git)(?:[\\/]|$)/.test(file))).toEqual([]);
+    expect(report.sources[0]).toMatchObject({ status: "unchanged", changed: [] });
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it("reports a change in a folder whose name only resembles them", async () => {
+    const files = [".github/ci.yml", "my.git/HEAD", "node_modules-notes/a.md"];
+    for (const file of files) write(inSkill(file), "one\n");
+    await sync(places, engine());
+    rmSync(ran());
+    for (const file of files) write(inSkill(file), "two\n");
+    const report = await sync(places, engine());
+    expect(report.sources[0]).toMatchObject({
+      status: "updated",
+      changed: files.map((file) => `skills/note/${file}`),
+    });
+    expect(existsSync(ran())).toBe(true);
+  });
+
+  it("reports no change after an empty commit in a skill that is a repository", async () => {
+    rmSync(folder(), { recursive: true });
+    write(join(folder(), "SKILL.md"), skillMd("note"));
+    git(folder(), "init", "--quiet");
+    git(folder(), "add", "-A");
+    git(folder(), "commit", "--quiet", "-m", "init");
+    const { skills: _, ...source } = local("mine", folder());
+    const rooted = host(() => plan([source]));
+    await sync(places, rooted);
+    git(folder(), "commit", "--quiet", "--allow-empty", "-m", "nothing");
+    const report = await sync(places, rooted);
+    expect(report.sources[0]).toMatchObject({ status: "unchanged", changed: [] });
+    expect(report.skills.names).toEqual(["note"]);
+  });
+
+  it("still copies installed dependencies, and their changes, in copy mode", async () => {
+    const copied = join(target, "note/node_modules/dep/index.js");
+    await sync(places, engine(), { copy: true });
+    expect(readFileSync(copied, "utf8")).toBe("one\n");
+    write(inSkill("node_modules/dep/index.js"), "two\n");
+    const report = await sync(places, engine(), { copy: true });
+    expect(report.sources[0]!.status).toBe("unchanged");
+    expect(readFileSync(copied, "utf8")).toBe("two\n");
+  });
+});

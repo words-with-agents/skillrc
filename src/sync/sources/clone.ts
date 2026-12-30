@@ -13,6 +13,7 @@ import {
   nameKey,
   refusals,
 } from "../../io/index.ts";
+import { SKIP_DIRS } from "../files.ts";
 import type { CloneSource, Source } from "../plan.ts";
 import type { SourceState } from "../state.ts";
 import {
@@ -606,8 +607,12 @@ export async function syncLocal(
   }
   out.skills = await discoverInPlace(ctx.places, source, source.local, out.warnings);
   // A folder has no commits to compare, so each skill's files are hashed, as the store's are, and
-  // the changes go to hooks as paths inside the folder.
-  const hashed = out.skills.map((skill) => ({ skill, hashes: hashDir(ctx.places, skill.dir) }));
+  // the changes go to hooks as paths inside the folder. Installed dependencies and git's own files
+  // are no edit of a skill, and can be thousands of files.
+  const hashed = out.skills.map((skill) => ({
+    skill,
+    hashes: hashDir(ctx.places, skill.dir, undefined, SKIP_DIRS),
+  }));
   const now = new Set(out.skills.map((skill) => skill.name));
   const at = (name: string, path: string | undefined) => filesAt(source, { name, path });
   for (const [name, record] of Object.entries(state.skills))
