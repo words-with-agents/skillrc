@@ -20,7 +20,7 @@ import {
   writeJson,
 } from "../../io/index.ts";
 import type { Source, VendoredSource } from "../plan.ts";
-import type { InstalledCopy, SourceState } from "../state.ts";
+import type { IndexArchive, InstalledCopy, SourceState } from "../state.ts";
 import { type SourceResult, type SourceContext, type Found, select } from "./discover.ts";
 import { storePaths, publicationPaths, treeKey } from "./store.ts";
 
@@ -74,6 +74,8 @@ export function lookForEdits(
       }
       reportVendoredUpdate(source, out, { name, path: copy.path }, files);
       copy.hashes = now;
+      // The record is of the archive before this copy.
+      delete copy.archive;
       continue;
     }
     out.edited.push({ skill: name, files });
@@ -109,6 +111,7 @@ export function heldBackFromIndex(
   {
     listed,
     staged,
+    settled,
     mismatched,
     refused,
     skipped,
@@ -117,6 +120,7 @@ export function heldBackFromIndex(
   }: {
     listed: { name: string; at: string }[] | undefined;
     staged: ReadonlyMap<string, string>;
+    settled: ReadonlySet<string>;
     mismatched: ReadonlyMap<string, string>;
     refused: readonly string[];
     skipped: ReadonlyMap<string, string>;
@@ -143,7 +147,12 @@ export function heldBackFromIndex(
   }
   const errors: string[] = [];
   for (const { name, at } of listed) {
-    if (staged.has(name) || mismatched.has(name) || select(source, [{ name }], []).length === 0)
+    if (
+      staged.has(name) ||
+      settled.has(name) ||
+      mismatched.has(name) ||
+      select(source, [{ name }], []).length === 0
+    )
       continue;
     const refusal = refused.find((why) => why.startsWith(at));
     const failure = installFailures.get(name);
@@ -280,6 +289,8 @@ interface ApplyRun {
   /** The npm package version being applied. */
   version: string | undefined;
   npmPackageKey: string | undefined;
+  /** The index archive a staged skill came from. */
+  archiveOf: (name: string) => IndexArchive | undefined;
   /** Skills with local edits, with the files. */
   edited: Map<string, string[]>;
   /** Updates held back, by skill. */
@@ -290,13 +301,17 @@ const installedRecord = (
   source: VendoredSource,
   run: ApplyRun,
   hashes: Hashes,
-  path: string | undefined,
-) => ({
-  hashes,
-  path,
-  ...(source.kind === "git" ? { commit: run.commit ?? null } : {}),
-  ...(run.version ? { version: run.version, npmPackageKey: run.npmPackageKey } : {}),
-});
+  { name, path }: Found,
+) => {
+  const archive = run.archiveOf(name);
+  return {
+    hashes,
+    path,
+    ...(archive ? { archive } : {}),
+    ...(source.kind === "git" ? { commit: run.commit ?? null } : {}),
+    ...(run.version ? { version: run.version, npmPackageKey: run.npmPackageKey } : {}),
+  };
+};
 
 function holdVendored(
   state: SourceState,
@@ -375,7 +390,7 @@ function applyVendoredSkill(
         : changedFiles(incoming, hashDir(ctx.places, paths.live));
     if (run.write) {
       replaceDir(ctx.places, from, paths.base);
-      state.skills[skill.name] = installedRecord(source, run, incoming, skill.path);
+      state.skills[skill.name] = installedRecord(source, run, incoming, skill);
     }
     out.skills.push({ name: skill.name, dir: paths.live, path: skill.path });
     // New to the records (a killed sync may have copied it), so hooks hear about it again.
@@ -397,7 +412,7 @@ function applyVendoredSkill(
   if (!record || !existsSync(paths.live)) {
     if (run.write) {
       installFromStage(ctx, from, paths);
-      state.skills[skill.name] = installedRecord(source, run, incoming, skill.path);
+      state.skills[skill.name] = installedRecord(source, run, incoming, skill);
     }
     out.added.push(skill.name);
     out.changed.push(...Object.keys(incoming).map((file) => `${filesAt(source, skill)}${file}`));
@@ -421,7 +436,7 @@ function applyVendoredSkill(
     }
     if (run.write) rmSync(paths.upstream, { recursive: true, force: true });
     delete state.pending[skill.name];
-    if (run.write) state.skills[skill.name] = installedRecord(source, run, incoming, skill.path);
+    if (run.write) state.skills[skill.name] = installedRecord(source, run, incoming, skill);
     if (rebuilt.includes(skill.name)) {
       // New to the records (a killed sync may have copied it), so hooks hear about it again.
       out.added.push(skill.name);
@@ -435,7 +450,7 @@ function applyVendoredSkill(
     if (run.write) {
       replaceDir(ctx.places, from, paths.base);
       rmSync(paths.upstream, { recursive: true, force: true });
-      state.skills[skill.name] = installedRecord(source, run, incoming, skill.path);
+      state.skills[skill.name] = installedRecord(source, run, incoming, skill);
       delete state.pending[skill.name];
     }
     run.edited.delete(skill.name);
@@ -486,7 +501,7 @@ function applyVendoredSkill(
     replaceDir(ctx.places, publishing, paths.base);
     rmSync(publishing, { recursive: true, force: true });
     rmSync(paths.upstream, { recursive: true, force: true });
-    state.skills[skill.name] = installedRecord(source, run, incoming, skill.path);
+    state.skills[skill.name] = installedRecord(source, run, incoming, skill);
     delete state.pending[skill.name];
   }
   reportVendoredUpdate(source, out, skill, files);
@@ -556,6 +571,7 @@ export function applyVendored(
     commit,
     version,
     npmPackageKey,
+    archiveOf = () => undefined,
     heldBack = new Set(),
     settled = new Set(),
     reviewRemovals,
@@ -571,6 +587,7 @@ export function applyVendored(
     commit?: string;
     version?: string;
     npmPackageKey?: string;
+    archiveOf?: ApplyRun["archiveOf"];
     /** Skills upstream still has but whose download was refused: their copy stays as it is. */
     heldBack?: ReadonlySet<string>;
     /** Skills that were not staged because their copy is from this revision already. */
@@ -584,6 +601,7 @@ export function applyVendored(
     commit,
     version,
     npmPackageKey,
+    archiveOf,
     edited: new Map(out.edited.map((entry) => [entry.skill, entry.files])),
     pending: new Map(),
   };

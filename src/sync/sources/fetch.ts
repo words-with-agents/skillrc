@@ -21,11 +21,13 @@ import {
   SKILL_LIMITS,
   tarFileSizes,
   createCappedFetch,
+  dict,
+  sameValue,
   zipEntries,
 } from "../../io/index.ts";
 import type { VendoredSource } from "../plan.ts";
 import { teamUrlProblem } from "../teamurl.ts";
-import type { PendingUpdate, SourceState } from "../state.ts";
+import type { IndexArchive, PendingUpdate, SourceState } from "../state.ts";
 import {
   type SourceResult,
   type SourceContext,
@@ -75,7 +77,7 @@ export async function syncVendored(
   // `skills` downloads and unpacks an index's archives itself, with no limit on either.
   const refused: string[] = [];
   const mismatched = new Map<string, string>();
-  const budget = indexBudget(ctx.places, state);
+  const budget = indexBudget(source, state, ctx);
   const network = source.via === undefined ? globalThis.fetch : guardedFetch(teamUrlProblem);
   const capped = createCappedFetch(ctx.places, refused, budget, network);
   const checked = digestFetch(capped, mismatched, refused);
@@ -100,24 +102,35 @@ export async function syncVendored(
 /** An index file of a well-known source, at either path `skills` reads. */
 const INDEX_FILE = /\/\.well-known\/(?:agent-skills|skills)\/index\.json$/;
 
-type IndexEntries = { name: string; at: string }[];
+type IndexEntries = { name: string; at: string; digest?: string }[];
 
 /**
  * The copy limits for an index source's downloads, which `skills` makes itself: `SKILL_LIMITS` for
  * each skill and `SOURCE_LIMITS` for all of them. A v0.1 index lists each skill's files, so a
  * skill that lists too many or too deep is refused before any is fetched; an archive is measured
  * unpacked. A refused skill's name goes into `skipped`, with why.
+ *
+ * An archive whose digest is the one the skill was installed from is not downloaded, and the skill's
+ * name goes into `unchanged`.
  */
 function indexBudget(
-  places: Places,
+  source: VendoredSource,
   state: SourceState,
+  ctx: SourceContext,
 ): FetchBudget & {
   skipped: Map<string, string>;
+  unchanged: Set<string>;
+  archiveOf(name: string): IndexArchive | undefined;
   listed?: IndexEntries;
 } {
+  const unchanged = new Set<string>();
+  const requested = new Set<string>();
+  const measured = new Map<string, IndexArchive>();
+  /** Whether each archive's URL and each index's names tell one skill from another. */
+  let distinct = true;
   const attempted = new Set<IndexEntries>();
   const skipped = new Map<string, string>();
-  type Download = { name: string; entries: IndexEntries };
+  type Download = { name: string; digest?: string; entries: IndexEntries };
   const archives = new Map<string, Download>();
   const folders = new Map<string, Download>();
   const total = { files: 0, bytes: 0 };
@@ -145,7 +158,23 @@ function indexBudget(
       return `the source's skills hold more than ${SOURCE_LIMITS.bytes / 1024 ** 3} GB together`;
     return undefined;
   };
-  const tooDeep = (path: string) => path.split("/").length > SKILL_LIMITS.depth;
+  const depthOf = (path: string) => path.split("/").length;
+  const tooDeep = (path: string) => depthOf(path) > SKILL_LIMITS.depth;
+  const isUnchanged = (url: string, { name, digest }: Download) => {
+    if (!distinct || digest === undefined) return false;
+    if (source.via !== undefined && teamUrlProblem(url)) return false;
+    const chosen = select(source, [{ name }], []).length > 0;
+    const known = chosen ? state.skills[name]?.archive : state.leftOut?.[name];
+    if (
+      known?.digest !== digest ||
+      known.files > SKILL_LIMITS.files ||
+      known.depth > SKILL_LIMITS.depth ||
+      (chosen &&
+        (Object.hasOwn(state.pending, name) || !existsSync(storePaths(ctx.storeDir, name).live)))
+    )
+      return false;
+    return count(name, known.files, known.bytes) === undefined;
+  };
   const learn = (url: string, body: Uint8Array) => {
     let index: unknown;
     try {
@@ -155,20 +184,23 @@ function indexBudget(
     }
     if (!isRecord(index) || !Array.isArray(index.skills)) return;
     const entries: IndexEntries = [];
+    const found = new Map<string, Download>();
     for (const entry of index.skills) {
       if (!isRecord(entry) || typeof entry.name !== "string") continue;
       const name = entry.name;
-      const download = { name, entries };
+      const digest = typeof entry.digest === "string" ? entry.digest : undefined;
+      const download = { name, digest, entries };
       const folder = new URL(`./${name}/`, url).toString();
       let at = folder;
       if (typeof entry.url === "string")
         try {
           at = new URL(entry.url, url).toString();
-          archives.set(at, download);
+          if (found.has(at)) distinct = false;
+          found.set(at, download);
         } catch {
           // A url that does not parse is never downloaded, so no archive is checked against it.
         }
-      entries.push({ name, at });
+      entries.push({ name, at, digest });
       if (!Array.isArray(entry.files)) continue;
       folders.set(new URL(`${encodeURIComponent(name)}/`, url).toString(), download);
       folders.set(folder, download);
@@ -178,9 +210,17 @@ function indexBudget(
       const deep = files.find(tooDeep);
       if (deep) skip(name, `it nests folders more than ${SKILL_LIMITS.depth} deep (${deep})`);
     }
+    if (new Set(entries.map(({ name }) => name)).size < entries.length) distinct = false;
+    const [shared] = [...found.keys()].flatMap((at) => archives.get(at) ?? []);
+    // The same list at both paths is one index; lists that only overlap cannot be told apart.
+    if (shared && sameValue(shared.entries, entries)) return;
+    if (shared) distinct = false;
+    for (const [at, download] of found) archives.set(at, download);
   };
   return {
     skipped,
+    unchanged,
+    archiveOf: (name) => (distinct ? measured.get(name) : undefined),
     get listed() {
       const snapshots = [...attempted];
       const current = snapshots.pop();
@@ -199,20 +239,34 @@ function indexBudget(
     },
     before(url) {
       const download = skillOf(url);
+      // An index with an unchanged skill is the one in use, though `skills` got nothing from it for
+      // that skill and goes on to the next index, or to the source itself, when nothing else came.
+      if (
+        unchanged.size > 0 &&
+        (!download || !attempted.has(download.entries) || requested.has(url))
+      )
+        return "is not needed: the index in use lists unchanged skills";
+      // What comes next is not from the archives measured so far, even under the same name.
+      if (!download || !attempted.has(download.entries)) measured.clear();
       if (!download) return undefined;
+      requested.add(url);
       // Discovery tries the next index only if all downloads from this one fail.
       // Reading the index again could mistake a failed download for a removal.
       attempted.add(download.entries);
       const why = skipped.get(download.name);
-      return why === undefined ? undefined : `was refused: ${why}`;
+      if (why !== undefined) return `was refused: ${why}`;
+      if (!isUnchanged(url, download)) return undefined;
+      unchanged.add(download.name);
+      return "is unchanged";
     },
     after(url, body, unpacked) {
       if (INDEX_FILE.test(urlPath(url))) {
         learn(url, body);
         return undefined;
       }
-      const name = skillOf(url)?.name;
-      if (name === undefined) return undefined;
+      const download = skillOf(url);
+      if (download === undefined) return undefined;
+      const { name, digest } = download;
       const refused = skipped.get(name);
       if (refused !== undefined) return `was refused: ${refused}`;
       if (!archives.has(url)) {
@@ -221,21 +275,25 @@ function indexBudget(
       }
       let files = 0;
       let size = 0;
+      let depth = 0;
       try {
-        for (const entry of archiveFiles(places, url, body, unpacked)) {
-          if (tooDeep(entry.name.replace(/^\.\//, "")))
+        for (const entry of archiveFiles(ctx.places, url, body, unpacked)) {
+          const path = entry.name.replace(/^\.\//, "");
+          if (tooDeep(path))
             return skip(
               name,
               `it nests folders more than ${SKILL_LIMITS.depth} deep (${entry.name})`,
             );
           files++;
           size += entry.size;
+          depth = Math.max(depth, depthOf(path));
         }
       } catch (error) {
         return skip(name, errorMessage(error));
       }
       if (files > SKILL_LIMITS.files)
         return skip(name, `it holds more than ${SKILL_LIMITS.files} files`);
+      if (digest !== undefined) measured.set(name, { digest, files, bytes: size, depth });
       const over = count(name, files, size);
       return over === undefined ? undefined : skip(name, over);
     },
@@ -361,9 +419,11 @@ type Opened = Awaited<ReturnType<typeof openVendored>>;
 
 function foundSkills(
   source: VendoredSource,
+  state: SourceState,
   ctx: SourceContext,
   opened: Opened,
   out: SourceResult,
+  budget: ReturnType<typeof indexBudget> | undefined,
 ) {
   const escaping = opened.root
     ? escapingSkills(
@@ -380,11 +440,26 @@ function foundSkills(
       name: skill.name,
       path: withBase(opened.glob, skill.path),
     }));
+  if (budget && budget.unchanged.size > 0) {
+    const names = new Set([...budget.unchanged, ...found.map(({ name }) => name)]);
+    const listed = budget.listed?.filter(({ name }) => names.has(name)) ?? [];
+    found.splice(0, found.length, ...listed.map(({ name }) => ({ name })));
+  }
   const linked = opened.root ? linkedFolders(source, opened.root, found, out.warnings) : [];
   found.push(...linked);
   if (opened.root)
     unfetchedSubmodules(ctx.places, source, opened.root, found, opened.submodules, out.warnings);
   const chosen = select(source, plainNames(source, found, out.warnings), out.warnings);
+  if (budget) {
+    const names = new Set(chosen.map(({ name }) => name));
+    const leftOut = dict<IndexArchive>();
+    for (const { name } of found) {
+      const archive = budget.unchanged.has(name) ? state.leftOut?.[name] : budget.archiveOf(name);
+      if (archive && !names.has(name)) leftOut[name] = archive;
+    }
+    if (Object.keys(leftOut).length > 0) state.leftOut = leftOut;
+    else delete state.leftOut;
+  }
   return { chosen, linked };
 }
 
@@ -589,7 +664,7 @@ async function fetchVendored(
   }
   let opened: Opened;
   try {
-    opened = await openVendored(source, state, ctx, out.warnings);
+    opened = await openVendored(source, state, ctx, out.warnings, budget?.unchanged);
   } catch (error) {
     ctx.signal?.throwIfAborted();
     out.status = "error";
@@ -616,7 +691,7 @@ async function fetchVendored(
   };
   try {
     ctx.signal?.throwIfAborted();
-    const { chosen, linked } = foundSkills(source, ctx, opened, out);
+    const { chosen, linked } = foundSkills(source, state, ctx, opened, out, budget);
     holdMismatched(source, state, ctx, out, run, mismatched);
     if (nothingNew(source, state, ctx, opened, chosen)) {
       out.skills = chosen.map((skill) => ({
@@ -630,7 +705,9 @@ async function fetchVendored(
       out.to = opened.version;
       return out;
     }
-    const settled = settledSkills(source, state, ctx, opened, chosen);
+    const settled = budget
+      ? new Set(chosen.map(({ name }) => name).filter((name) => budget.unchanged.has(name)))
+      : settledSkills(source, state, ctx, opened, chosen);
     // In the store, on its file system, so what is staged is renamed into place, not copied.
     if (ctx.dryRun) staging = mkdtempSync(join(tmpdir(), `${ctx.places.program}-stage-`));
     else {
@@ -643,6 +720,7 @@ async function fetchVendored(
       heldBackFromIndex(source, state, ctx, out, {
         listed: budget?.listed,
         staged: run.staged,
+        settled,
         mismatched,
         refused,
         skipped,
@@ -665,6 +743,7 @@ async function fetchVendored(
       commit: source.kind === "git" ? opened.version : undefined,
       version: source.kind === "npm" ? opened.version : undefined,
       npmPackageKey: opened.npmPackageKey,
+      archiveOf: budget?.archiveOf,
     });
     if (opened.root) vendoredFiles(source, state, ctx, out, opened.root, opened.version);
     state.fetchedAt = ctx.now;

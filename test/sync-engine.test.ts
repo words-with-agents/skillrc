@@ -2050,6 +2050,254 @@ it.each(["agent-skills", "skills"])(
   },
 );
 
+describe("a digest-bearing index", () => {
+  const routes: Routes = new Map();
+  let asked: string[];
+  let current: Plan;
+  let site: Extract<Source, { kind: "index" }>;
+
+  beforeEach(() => {
+    routes.clear();
+    asked = [];
+    site = {
+      kind: "index",
+      id: "site",
+      index: "https://site.example/",
+      update: "auto",
+      origin: planFile,
+    };
+    current = plan([site]);
+    vi.stubGlobal("fetch", (async (input) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input.toString());
+      asked.push(pathname);
+      const route = routes.get(pathname);
+      if (!route) return new Response(null, { status: 404 });
+      return new Response(
+        typeof route.body === "string" ? route.body : Uint8Array.from(route.body),
+        { headers: { "content-type": route.type } },
+      );
+    }) satisfies typeof fetch);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const publish = (skills: Record<string, string>) => {
+    routes.clear();
+    serveIndexV2(
+      routes,
+      Object.entries(skills).map(([name, text]) => ({
+        name,
+        files: { "SKILL.md": skillMd(name, text) },
+      })),
+    );
+  };
+  const indexPath = "/.well-known/agent-skills/index.json";
+  /** Runs a sync and gives its source's result and the archives it downloaded. */
+  const run = async (options?: Parameters<typeof sync>[2]) => {
+    asked.length = 0;
+    const report = await sync(
+      places,
+      host(() => current),
+      options,
+    );
+    return {
+      report,
+      source: report.sources[0]!,
+      archives: asked
+        .filter((path) => path.endsWith(".tar.gz"))
+        .map((path) => basename(path, ".tar.gz"))
+        .sort(),
+    };
+  };
+  const read = (name: string) => readFileSync(join(target, name, "SKILL.md"), "utf8");
+  const live = (name: string) => join(places.state, "store", "site", "live", name);
+  const three = { alpha: "v1", bravo: "v1", charlie: "v1" };
+
+  it("reads only the index when nothing changed", async () => {
+    publish(three);
+    expect((await run()).archives).toEqual(["alpha", "bravo", "charlie"]);
+    const again = await run();
+    expect(asked).toEqual([indexPath, "/.well-known/skills/index.json"]);
+    expect(again.source).toMatchObject({ status: "unchanged", changed: [], warnings: [] });
+    expect(again.report.ok).toBe(true);
+    expect(again.report.skills.total).toBe(3);
+  });
+
+  it("downloads only a skill that changed or was added, and drops one that was removed", async () => {
+    publish(three);
+    await run();
+    publish({ ...three, bravo: "v2" });
+    const changed = await run();
+    expect(changed.archives).toEqual(["bravo"]);
+    expect(changed.source).toMatchObject({ updated: ["bravo"], changed: ["bravo/SKILL.md"] });
+    expect(read("bravo")).toBe(skillMd("bravo", "v2"));
+
+    publish({ ...three, bravo: "v2", delta: "v1" });
+    const added = await run();
+    expect(added.archives).toEqual(["delta"]);
+    expect(added.source.added).toEqual(["delta"]);
+
+    publish({ alpha: "v1", delta: "v1" });
+    const removed = await run();
+    expect(removed.archives).toEqual([]);
+    expect(removed.source.removed.sort()).toEqual(["bravo", "charlie"]);
+    expect(existsSync(join(target, "bravo"))).toBe(false);
+  });
+
+  it("downloads again what the store or state.json lost", async () => {
+    publish(three);
+    await run();
+    rmSync(live("alpha"), { recursive: true });
+    expect((await run()).archives).toEqual(["alpha"]);
+    expect(read("alpha")).toBe(skillMd("alpha", "v1"));
+    rmSync(join(places.state, "state.json"));
+    expect((await run()).archives).toEqual(["alpha", "bravo", "charlie"]);
+    expect((await run()).archives).toEqual([]);
+  });
+
+  it("still reports a local edit, and keeps it from an update until merge", async () => {
+    publish(three);
+    await run();
+    writeFileSync(join(live("alpha"), "SKILL.md"), skillMd("alpha", "v1", "", "", "", "mine"));
+    const edited = await run();
+    expect(edited.archives).toEqual([]);
+    expect(edited.source.edited).toEqual([{ skill: "alpha", files: ["SKILL.md"] }]);
+
+    publish({ ...three, alpha: "v2" });
+    for (let i = 0; i < 2; i++) {
+      const held = await run();
+      expect(held.archives).toEqual(["alpha"]);
+      expect(held.source.pending).toMatchObject([{ skill: "alpha", reason: "edited" }]);
+    }
+    await mergeSkill(places, current, "alpha", {
+      editForks: () => {
+        throw new Error("no fork");
+      },
+    });
+    // The merge base is v2 now, so v1's archive no longer stands for it.
+    publish(three);
+    expect((await run()).archives).toEqual(["alpha"]);
+  });
+
+  it("downloads an update that waits for review every time", async () => {
+    site.update = "review";
+    publish(three);
+    await run();
+    publish({ ...three, alpha: "v2" });
+    for (let i = 0; i < 2; i++) {
+      const held = await run();
+      expect(held.archives).toEqual(["alpha"]);
+      expect(held.source).toMatchObject({ status: "review", pending: [{ skill: "alpha" }] });
+    }
+    expect((await run({ apply: "site" })).source.updated).toEqual(["alpha"]);
+    expect((await run()).archives).toEqual([]);
+  });
+
+  it("repeats the warning of an archive that never matches its digest", async () => {
+    publish(three);
+    await run();
+    const old = routes.get("/.well-known/agent-skills/alpha.tar.gz")!;
+    publish({ ...three, alpha: "v2" });
+    routes.set("/.well-known/agent-skills/alpha.tar.gz", old);
+    for (let i = 0; i < 2; i++) {
+      const cut = await run();
+      expect(cut.archives).toEqual(["alpha"]);
+      expect(cut.report.ok).toBe(true);
+      expect(cut.source.warnings).toEqual([
+        expect.stringMatching(/"alpha" does not match the digest .* keeps its last good copy/),
+      ]);
+      expect(cut.report.skills.total).toBe(3);
+    }
+    publish({ ...three, alpha: "v2" });
+    expect((await run()).source.updated).toEqual(["alpha"]);
+  });
+
+  it("downloads a skill left out by exclude once, and again when it is chosen", async () => {
+    site.exclude = ["alpha"];
+    publish(three);
+    await run();
+    expect((await run()).archives).toEqual([]);
+    delete site.exclude;
+    const chosen = await run();
+    expect(chosen.archives).toEqual(["alpha"]);
+    expect(chosen.source.added).toEqual(["alpha"]);
+    site.include = ["alpha", "missing"];
+    await run();
+    const included = await run();
+    expect(included.archives).toEqual([]);
+    expect(included.source.warnings).toEqual([expect.stringContaining('include names "missing"')]);
+  });
+
+  it("does not turn to the next index for unchanged skills", async () => {
+    publish(three);
+    await run();
+    const next: Routes = new Map();
+    serveIndexV2(next, [{ name: "other", files: { "SKILL.md": skillMd("other", "v1") } }]);
+    for (const [path, route] of next) routes.set(path.replace("/agent-skills/", "/skills/"), route);
+    routes.delete("/.well-known/agent-skills/alpha.tar.gz");
+    const again = await run();
+    expect(again.archives).toEqual([]);
+    expect(again.report.skills.total).toBe(3);
+  });
+
+  it("does not take a skill of the next index for one from an archive it could not unpack", async () => {
+    const broken = Buffer.from("not an archive");
+    const digest = `sha256:${createHash("sha256").update(broken).digest("hex")}`;
+    publish({ alpha: "v1" });
+    const index = routes.get(indexPath)!;
+    const body: { skills: { name: string }[] } = JSON.parse(String(index.body));
+    routes.set(indexPath, {
+      ...index,
+      body: JSON.stringify({ ...body, skills: [{ ...body.skills[0], digest }] }),
+    });
+    routes.set("/.well-known/agent-skills/alpha.tar.gz", { ...index, body: broken });
+    routes.set("/.well-known/skills/index.json", {
+      ...index,
+      body: JSON.stringify({
+        skills: ["alpha", "other"].map((name) => ({
+          name,
+          description: name,
+          files: ["SKILL.md"],
+        })),
+      }),
+    });
+    for (const name of ["alpha", "other"])
+      routes.set(`/.well-known/skills/${name}/SKILL.md`, {
+        type: "text/plain",
+        body: skillMd(name, "v1"),
+      });
+    for (let i = 0; i < 2; i++) expect((await run()).report.skills.total).toBe(2);
+  });
+
+  it("downloads every archive of an index that lists one name or one file twice", async () => {
+    publish(three);
+    const index = routes.get(indexPath)!;
+    const body: { skills: { name: string }[] } = JSON.parse(String(index.body));
+    routes.set(indexPath, {
+      ...index,
+      body: JSON.stringify({ ...body, skills: [...body.skills, body.skills[0]] }),
+    });
+    const first = await run();
+    const again = await run();
+    expect(again.archives).toEqual(first.archives);
+    expect(again.source.warnings).toEqual(first.source.warnings);
+  });
+
+  it("writes nothing in a dry run", async () => {
+    publish(three);
+    await run();
+    publish({ ...three, alpha: "v2" });
+    const state = join(places.state, "state.json");
+    const before = readFileSync(state, "utf8");
+    const dry = await run({ dryRun: true });
+    expect(dry.archives).toEqual(["alpha"]);
+    expect(dry.source.updated).toEqual(["alpha"]);
+    expect(readFileSync(state, "utf8")).toBe(before);
+    expect(read("alpha")).toBe(skillMd("alpha", "v1"));
+  });
+});
+
 it("keeps the previous index skill and state when staging times out", async () => {
   const routes: Routes = new Map();
   vi.stubGlobal("fetch", ((input) => {

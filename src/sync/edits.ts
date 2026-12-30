@@ -359,6 +359,7 @@ export async function mergeSkill(
   records.skills[key] = {
     ...records.skills[key],
     hashes,
+    archive: undefined,
     ...(source.kind === "git" ? { path: pending?.path, commit: pending?.commit ?? null } : {}),
     ...(source.kind === "npm" ? pendingNpmRevision(records.pending[key], hashes) : {}),
   };
