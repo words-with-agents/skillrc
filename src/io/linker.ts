@@ -490,7 +490,7 @@ function linkOne(linking: Linking, link: DesiredLink, previewPath: string | unde
       const listed = listedName(linking, link.name);
       report.foreign.push(link.name);
       report.warnings.push(
-        `${tildify(join(dir, listed))} links to ${tildify(pointsTo)}, not ${tildify(link.target)}; ${places.program} did not make it, so it stays${sameFolderNote(listed, link.name)}`,
+        `${tildify(join(dir, listed))} links to ${tildify(pointsTo)}. ${places.program} cannot confirm it made this link, so it stays${sameFolderNote(listed, link.name)}. To install ${tildify(link.target)} here, delete the link and sync again.`,
       );
     }
     return;

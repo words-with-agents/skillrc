@@ -16,6 +16,7 @@ import {
   linkTarget,
   linkTargetDir,
   readTargetManifest,
+  recordFile,
 } from "../src/io/linker.ts";
 import { dirSnapshot } from "../src/io/fs.ts";
 import { places, scratch } from "./places.ts";
@@ -51,6 +52,28 @@ it("leaves a skill link the user redirected between syncs", () => {
     expect(linkTarget(path)).toBe(own);
   }
   expect(readTargetManifest(places(), dir).links.note).toBeUndefined();
+});
+
+it("keeps and reports a link when the source moves again after an interrupted sync", () => {
+  const dir = scratch();
+  const sync = (target: string) =>
+    linkTargetDir(places(), dir, [{ name: "note", target, source: "mine" }]);
+  sync(scratch());
+  const file = join(dir, recordFile(places()));
+  const previous = readFileSync(file);
+  const installed = scratch();
+  sync(installed);
+  writeFileSync(file, previous); // The sync stopped before recording the new destination.
+
+  const next = scratch();
+  const path = join(dir, "note");
+  const report = sync(next);
+  expect(report.foreign).toEqual(["note"]);
+  expect(linkTarget(path)).toBe(installed);
+  expect(report.warnings[0]).toContain("delete the link and sync again");
+  unlinkSync(path);
+  expect(sync(next).created).toEqual(["note"]);
+  expect(linkTarget(path)).toBe(next);
 });
 
 function linkInPlaceOfCopy() {
