@@ -112,14 +112,22 @@ function mergeWorkspaces(places: Places, root: string) {
   };
 }
 
-/** sha256 of every file under `dir`, keyed by `/`-separated relative path. Links hash their target text. */
-export function hashDir(places: Places, dir: string, entries?: Map<string, Dirent>): Hashes {
+/**
+ * sha256 of every file under `dir`, keyed by `/`-separated relative path. Links hash their target
+ * text. Folders named in `skip` are left out at any depth.
+ */
+export function hashDir(
+  places: Places,
+  dir: string,
+  entries?: Map<string, Dirent>,
+  skip?: ReadonlySet<string>,
+): Hashes {
   const hashes = dict<string>();
   const excluded = mergeWorkspaces(places, dir);
   const walk = (current: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name);
-      if (entry.isDirectory() && excluded(path)) continue;
+      if (entry.isDirectory() && (skip?.has(entry.name) || excluded(path))) continue;
       const key = relative(dir, path).split(sep).join("/");
       entries?.set(key, entry);
       if (entry.isDirectory()) walk(path);

@@ -14,7 +14,7 @@ import {
   segmentProblem,
   tildify,
 } from "../../io/index.ts";
-import type { FileEntry } from "../files.ts";
+import { type FileEntry, SKIP_DIRS } from "../files.ts";
 import type { AgentKinds, CloneSource, GitSource, InPlaceSource, Source } from "../plan.ts";
 import type { State } from "../state.ts";
 import type { prefetchNpmSources } from "./npm.ts";
@@ -314,9 +314,6 @@ export async function discover(
     },
   });
 }
-
-/** Folders discovery does not look in: as in the `skills` package. */
-const SKIP_DIRS = new Set([".git", "node_modules"]);
 
 export interface LinkedFolder extends Found {
   path: string;
