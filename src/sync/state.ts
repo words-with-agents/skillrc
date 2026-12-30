@@ -24,6 +24,16 @@ import {
 } from "./plan.ts";
 import { skillRecord, type SkillRecord } from "./skill-record.ts";
 
+/** An archive a well-known index lists, as it was downloaded, checked and measured unpacked. */
+export interface IndexArchive {
+  /** The digest the index gives, which the download matched. */
+  digest: string;
+  files: number;
+  bytes: number;
+  /** Path segments of its deepest file. */
+  depth: number;
+}
+
 /** A vendored skill as the program last installed it: the merge base for local edits. */
 export interface InstalledCopy {
   hashes: Hashes;
@@ -33,6 +43,8 @@ export interface InstalledCopy {
   /** npm package version the copy was last applied from; none for a copy saved before this. */
   version?: string;
   npmPackageKey?: string;
+  /** The index archive the copy was installed from. */
+  archive?: IndexArchive;
 }
 
 export interface PendingUpdate {
@@ -60,6 +72,8 @@ export interface SourceState {
   /** Effective registry hash and package name for the recorded npm version. */
   npmPackageKey?: string;
   fetchedAt?: string;
+  /** Archives of the index's skills that `include` or `exclude` leaves out, by skill. */
+  leftOut?: Record<string, IndexArchive>;
   skills: Record<string, InstalledCopy>;
   pending: Record<string, PendingUpdate>;
   /**
@@ -393,6 +407,7 @@ function sourceRecord(record: unknown): SourceState | undefined {
     kind: record.kind,
     ...strings(record, "commit", "gitDiscovery", "version", "npmPackageKey", "fetchedAt"),
     ...(record.gitEmpty === true ? { gitEmpty: true } : {}),
+    ...(isRecord(record.leftOut) ? { leftOut: records(record.leftOut, indexArchive) } : {}),
     skills: records(record.skills, installedCopy),
     pending: records(record.pending, pendingUpdate),
     ...(isRecord(record.files) ? { files: itemFiles(record.files) } : {}),
@@ -407,6 +422,19 @@ function itemFiles(value: Record<string, unknown>) {
   return files;
 }
 
+function indexArchive(record: unknown): IndexArchive | undefined {
+  if (!isRecord(record)) return undefined;
+  const { digest, files, bytes, depth } = record;
+  if (
+    typeof digest !== "string" ||
+    typeof files !== "number" ||
+    typeof bytes !== "number" ||
+    typeof depth !== "number"
+  )
+    return undefined;
+  return { digest, files, bytes, depth };
+}
+
 function installedCopy(record: unknown): InstalledCopy | undefined {
   if (!isRecord(record) || !isRecord(record.hashes)) return undefined;
   const hashes = dict<string>();
@@ -414,10 +442,12 @@ function installedCopy(record: unknown): InstalledCopy | undefined {
     if (typeof hash !== "string") return undefined;
     hashes[file] = hash;
   }
+  const archive = indexArchive(record.archive);
   return {
     hashes,
     ...strings(record, "path", "commit", "version", "npmPackageKey"),
     ...(record.commit === null ? { commit: null } : {}),
+    ...(archive ? { archive } : {}),
   };
 }
 

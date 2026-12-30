@@ -48,6 +48,8 @@ export async function openVendored(
   state: SourceState,
   ctx: SourceContext,
   warnings: string[],
+  /** Index skills whose download was skipped, filled in while `skills` reads the index. */
+  unchanged: ReadonlySet<string> = new Set(),
 ) {
   switch (source.kind) {
     case "git": {
@@ -118,7 +120,14 @@ export async function openVendored(
     }
     case "index":
       return {
-        handle: await resolveSource(source.index, { config: SKILLS_OPTIONS, signal: ctx.signal }),
+        handle: await resolveSource(source.index, {
+          config: SKILLS_OPTIONS,
+          signal: ctx.signal,
+        }).catch((error: unknown) => {
+          // `skills` fails when an index gives it no skill, as when all are unchanged.
+          if (unchanged.size === 0) throw error;
+          return noSkills(source.index);
+        }),
         version: state.commit,
         glob: undefined,
         root: undefined,

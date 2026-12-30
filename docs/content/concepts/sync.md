@@ -26,6 +26,8 @@ After fetching a source, the sync saves changes to `state.json` immediately. If 
 
 The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `npm`, `index`) in `live/<name>`, `base/<name>` and `upstream/<name>`. Working `clone` and `local` sources link in place so edits appear immediately.
 
+A sync reads an `index` source's index every time, but downloads an archive only when its `digest` differs from the one the installed copy came from. A skill without a `digest` is downloaded on every sync.
+
 When a later source defines a skill, file or MCP server that an earlier one already provides, **shadowing** lets the first source win. Skill names differing only in case or Unicode form count as one, matching macOS and Windows folders (files fold case on macOS and Windows only; MCP server names match exact case). Losers appear in `report.shadowed` as `{ skill, winner, loser }`; upstream case or Unicode renames appear in `report.renamed` as `{ from, to }`.
 
 ```ts

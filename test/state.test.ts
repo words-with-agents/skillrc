@@ -112,6 +112,30 @@ describe("state.json", () => {
     expect(loadState(at).forks).toEqual({ current: fork("v2:0123abcd") });
   });
 
+  it("keeps an index archive's record, and drops one it cannot read so it is downloaded again", () => {
+    const at = places();
+    const archive = { digest: "sha256:ab", files: 1, bytes: 2, depth: 1 };
+    const broken = { digest: "sha256:ab" };
+    saveState(at, {
+      version: 1,
+      sources: {
+        site: {
+          kind: "index",
+          skills: { good: { hashes: {}, archive }, bad: { hashes: {}, archive: broken } },
+          leftOut: { good: archive, bad: broken },
+          pending: {},
+        },
+      },
+      skills: {},
+    } as unknown as State);
+    expect(loadState(at).sources.site).toMatchObject({
+      skills: { good: { hashes: {}, archive }, bad: { hashes: {} } },
+      leftOut: { good: archive },
+    });
+    expect(loadState(at).sources.site!.skills.bad!.archive).toBeUndefined();
+    expect(loadState(at).sources.site!.leftOut).not.toHaveProperty("bad");
+  });
+
   it("copies a state file it cannot read to the backup folder only when asked to", () => {
     const at = places();
     saveState(at, { version: 1, sources: {}, skills: {} } as State);
