@@ -2765,6 +2765,13 @@ describe("what counts as a change of a local skill", () => {
     write(inSkill("scripts/node_modules/other/index.js"), "new\n");
     write(inSkill(".git/HEAD"), "ref: refs/heads/other\n");
     const read: string[] = [];
+    const readDir = fs.readdirSync;
+    fs.readdirSync = new Proxy(readDir, {
+      apply(target, receiver, args) {
+        read.push(String(args[0]));
+        return Reflect.apply(target, receiver, args);
+      },
+    });
     const readFile = fs.readFileSync;
     fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
       read.push(String(args[0]));
@@ -2775,11 +2782,12 @@ describe("what counts as a change of a local skill", () => {
     try {
       report = await sync(places, engine());
     } finally {
+      fs.readdirSync = readDir;
       fs.readFileSync = readFile;
       syncBuiltinESMExports();
     }
     expect(read).toContain(inSkill("SKILL.md"));
-    expect(read.filter((file) => /[\\/](?:node_modules|\.git)[\\/]/.test(file))).toEqual([]);
+    expect(read.filter((file) => /[\\/](?:node_modules|\.git)(?:[\\/]|$)/.test(file))).toEqual([]);
     expect(report.sources[0]).toMatchObject({ status: "unchanged", changed: [] });
     expect(existsSync(ran())).toBe(false);
   });

@@ -143,14 +143,14 @@ const sorted = (hashes: Hashes): Hashes =>
   dict(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 /** Every file and link under `dir`, as `/`-separated relative paths. */
-export function listFiles(places: Places, dir: string): string[] {
+export function listFiles(places: Places, dir: string, skip?: ReadonlySet<string>): string[] {
   const files: string[] = [];
   const excluded = mergeWorkspaces(places, dir);
   const walk = (current: string, prefix: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         const path = join(current, entry.name);
-        if (!excluded(path)) walk(path, `${prefix}${entry.name}/`);
+        if (!skip?.has(entry.name) && !excluded(path)) walk(path, `${prefix}${entry.name}/`);
       } else files.push(`${prefix}${entry.name}`);
     }
   };

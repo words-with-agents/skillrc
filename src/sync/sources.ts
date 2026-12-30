@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { git } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import { listFiles } from "../io/index.ts";
+import { SKIP_DIRS } from "./files.ts";
 import type { Source } from "./plan.ts";
 import type { SourceState } from "./state.ts";
 import type { SourceContext, SourceResult } from "./sources/discover.ts";
@@ -34,9 +35,10 @@ export async function sourceFiles(
     const listed = await git(["ls-files", "-z"], { cwd: source.path, allowFail: true });
     return listed.code === 0 ? listed.stdout.split("\0").filter(Boolean) : [];
   }
+  const skip = source.kind === "local" ? SKIP_DIRS : undefined;
   return [
     ...result.skills.flatMap((skill) =>
-      listFiles(places, skill.dir).map((file) => `${filesAt(source, skill)}${file}`),
+      listFiles(places, skill.dir, skip).map((file) => `${filesAt(source, skill)}${file}`),
     ),
     ...result.files.map((entry) => entry.path),
   ];
