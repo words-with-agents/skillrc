@@ -48,7 +48,6 @@ import {
   SOURCE_LIMITS,
   sourceBudget,
   copyableSkill,
-  indexEntries,
   keptSkills,
   recoverStore,
   rebuildRecords,
@@ -92,7 +91,7 @@ export async function syncVendored(
             : (signal ?? requestSignal),
       });
     },
-    () => fetchVendored(source, state, ctx, mismatched, refused, budget.skipped),
+    () => fetchVendored(source, state, ctx, mismatched, refused, budget),
   );
   out.warnings.push(...refused.map((why) => `${source.id}: refused ${why}`));
   return out;
@@ -101,23 +100,29 @@ export async function syncVendored(
 /** An index file of a well-known source, at either path `skills` reads. */
 const INDEX_FILE = /\/\.well-known\/(?:agent-skills|skills)\/index\.json$/;
 
+type IndexEntries = { name: string; at: string }[];
+
 /**
  * The copy limits for an index source's downloads, which `skills` makes itself: `SKILL_LIMITS` for
  * each skill and `SOURCE_LIMITS` for all of them. A v0.1 index lists each skill's files, so a
  * skill that lists too many or too deep is refused before any is fetched; an archive is measured
  * unpacked. A refused skill's name goes into `skipped`, with why.
  */
-function indexBudget(places: Places): FetchBudget & { skipped: Map<string, string> } {
+function indexBudget(places: Places): FetchBudget & {
+  skipped: Map<string, string>;
+  listed?: IndexEntries;
+} {
+  let listed: IndexEntries | undefined;
   const skipped = new Map<string, string>();
-  /** Archive URLs, and the folder URLs a v0.1 index's files sit under, to skill names. */
-  const archives = new Map<string, string>();
-  const folders = new Map<string, string>();
+  type Download = { name: string; entries: IndexEntries };
+  const archives = new Map<string, Download>();
+  const folders = new Map<string, Download>();
   const total = { files: 0, bytes: 0 };
   const bytes = new Map<string, number>();
   const skillOf = (url: string) => {
     const archive = archives.get(url);
     if (archive !== undefined) return archive;
-    for (const [folder, name] of folders) if (url.startsWith(folder)) return name;
+    for (const [folder, download] of folders) if (url.startsWith(folder)) return download;
     return undefined;
   };
   const skip = (name: string, why: string) => {
@@ -146,18 +151,24 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
       return;
     }
     if (!isRecord(index) || !Array.isArray(index.skills)) return;
+    const entries: IndexEntries = [];
     for (const entry of index.skills) {
       if (!isRecord(entry) || typeof entry.name !== "string") continue;
       const name = entry.name;
+      const download = { name, entries };
+      const folder = new URL(`./${name}/`, url).toString();
+      let at = folder;
       if (typeof entry.url === "string")
         try {
-          archives.set(new URL(entry.url, url).toString(), name);
+          at = new URL(entry.url, url).toString();
+          archives.set(at, download);
         } catch {
           // A url that does not parse is never downloaded, so no archive is checked against it.
         }
+      entries.push({ name, at });
       if (!Array.isArray(entry.files)) continue;
-      folders.set(new URL(`${encodeURIComponent(name)}/`, url).toString(), name);
-      folders.set(new URL(`${name}/`, url).toString(), name);
+      folders.set(new URL(`${encodeURIComponent(name)}/`, url).toString(), download);
+      folders.set(folder, download);
       const files = entry.files.filter((file): file is string => typeof file === "string");
       if (files.length > SKILL_LIMITS.files)
         skip(name, `it lists more than ${SKILL_LIMITS.files} files`);
@@ -167,10 +178,16 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
   };
   return {
     skipped,
+    get listed() {
+      return listed;
+    },
     before(url) {
-      const name = skillOf(url);
-      if (name === undefined) return undefined;
-      const why = skipped.get(name);
+      const download = skillOf(url);
+      if (!download) return undefined;
+      // Discovery tries the next index only if all downloads from this one fail.
+      // Reading the index again could mistake a failed download for a removal.
+      listed = download.entries;
+      const why = skipped.get(download.name);
       return why === undefined ? undefined : `was refused: ${why}`;
     },
     after(url, body, unpacked) {
@@ -178,7 +195,7 @@ function indexBudget(places: Places): FetchBudget & { skipped: Map<string, strin
         learn(url, body);
         return undefined;
       }
-      const name = skillOf(url);
+      const name = skillOf(url)?.name;
       if (name === undefined) return undefined;
       const refused = skipped.get(name);
       if (refused !== undefined) return `was refused: ${refused}`;
@@ -514,9 +531,9 @@ async function fetchVendored(
   mismatched: ReadonlyMap<string, string> = new Map(),
   /** Index downloads that were stopped, as `<url>: <why>`. */
   refused: readonly string[] = [],
-  /** Index skills refused for the copy limits, with why. */
-  skipped: ReadonlyMap<string, string> = new Map(),
+  budget?: ReturnType<typeof indexBudget>,
 ): Promise<SourceResult> {
+  const skipped = budget?.skipped ?? new Map<string, string>();
   const out = result(source, "unchanged");
   out.from = state.commit ?? state.version;
   // A name recorded before names were checked cannot be touched safely, so it is forgotten.
@@ -575,8 +592,6 @@ async function fetchVendored(
   try {
     ctx.signal?.throwIfAborted();
     const { chosen, linked } = foundSkills(source, ctx, opened, out);
-    const listed = source.kind === "index" ? await indexEntries(source.index) : undefined;
-    ctx.signal?.throwIfAborted();
     holdMismatched(source, state, ctx, out, run, mismatched);
     if (nothingNew(source, state, ctx, opened, chosen)) {
       out.skills = chosen.map((skill) => ({
@@ -601,7 +616,7 @@ async function fetchVendored(
     await stageSkills(source, state, ctx, out, run, opened, staging, chosen, linked, settled);
     if (source.kind === "index")
       heldBackFromIndex(source, state, ctx, out, {
-        listed,
+        listed: budget?.listed,
         staged: run.staged,
         mismatched,
         refused,
