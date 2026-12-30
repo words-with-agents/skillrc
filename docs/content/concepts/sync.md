@@ -20,11 +20,11 @@ flowchart LR
   G --> H["Write and send report"]
 ```
 
-After fetching a source, the sync saves changes to `state.json` immediately. If only the `fetchedAt` date changed, it waits until the next save. A target folder that cannot be written is an error in the report and does not stop the others. A folder in `formerTargets` keeps a skill while a `replacementTargets` folder has no usable copy of it. Interrupted [plan hooks](/reference/sync#plan-and-sources) stay due in `state.hooksDue` for the next run. Last, still under the lock, `host.beforeReport` runs, the report is written to `<state>/last-run.json`, the plan's `root.report.run` command gets it as JSON on stdin, and it is POSTed to the `root.hub` URL when the plan names one.
+After each source, the sync saves changes to `state.json`; a new `fetchedAt` date alone waits for the next save. A target folder that cannot be written is an error in the report and does not stop the others. A folder in `formerTargets` keeps a skill while a `replacementTargets` folder has no usable copy of it. Interrupted [plan hooks](/reference/sync#plan-and-sources) stay due in `state.hooksDue` for the next run. Last, still under the lock, `host.beforeReport` runs, the report is written to `<state>/last-run.json`, the plan's `root.report.run` command gets it as JSON on stdin, and it is POSTed to the `root.hub` URL when the plan names one.
 
 ## The store and shadowing
 
-The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `npm`, `index`) in `live/<name>`, `base/<name>` and `upstream/<name>`. Working `clone` and `local` sources link in place so edits appear immediately.
+The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `npm`, `index`) in `live/<name>`, `base/<name>` and `upstream/<name>`. Working `clone` and `local` sources link in place so edits appear immediately. A real sync fetches up to four clones together, never two that share a folder or repository, and merges them in plan order.
 
 A sync reads an `index` source's index every time, but downloads an archive only when its `digest` differs from the one the installed copy came from. A skill without a `digest` is downloaded on every sync.
 

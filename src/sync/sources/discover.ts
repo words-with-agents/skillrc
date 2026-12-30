@@ -17,6 +17,7 @@ import {
 import { type FileEntry, SKIP_DIRS } from "../files.ts";
 import type { AgentKinds, CloneSource, GitSource, InPlaceSource, Source } from "../plan.ts";
 import type { State } from "../state.ts";
+import type { prefetchClones } from "./clones.ts";
 import type { prefetchNpmSources } from "./npm.ts";
 
 // What a source's sync returns, and how the skills in a folder are found.
@@ -85,6 +86,8 @@ export interface SourceContext {
   apply: boolean;
   cacheDir: string;
   fetchGit?: (source: GitSource | CloneSource) => Promise<CachedClone>;
+  /** What was cloned or fetched for a working clone before its turn. */
+  cloneAhead?: ReturnType<typeof prefetchClones>["take"];
   fetchNpm: ReturnType<typeof prefetchNpmSources>["fetch"];
   storeDir: string;
   now: string;

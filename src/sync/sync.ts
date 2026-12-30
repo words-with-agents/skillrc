@@ -322,7 +322,11 @@ async function runSync(
   } finally {
     clearTimeout(watchdog);
     try {
-      await Promise.all([session.prefetch?.finish(), session.prefetchNpm?.finish()]);
+      await Promise.all([
+        session.prefetch?.finish(),
+        session.prefetchNpm?.finish(),
+        session.prefetchClone?.finish(),
+      ]);
     } finally {
       await settled();
       cleanUp();
