@@ -8,6 +8,7 @@ import {
   rmSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { isNativeError } from "node:util/types";
 import { git, GitError, gitOut } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
@@ -138,7 +139,7 @@ export async function cloneBeside(places: Places, source: CloneSource, runGit = 
   }
   function failed(error: unknown): never {
     dispose();
-    if (error instanceof Error) error.message = error.message.replaceAll(temp, dir);
+    if (isNativeError(error)) error.message = error.message.replaceAll(temp, () => dir);
     throw error;
   }
   try {

@@ -3225,7 +3225,7 @@ sh -c "$2"
   });
 
   it("names the clone's own folder in the error of a first clone", async () => {
-    const { source, path } = repository("a");
+    const { source, path } = repository("a", join(root, "work", "$&"));
     transport("exit 1");
     const { report } = await run();
     expect(report.errors).toEqual([expect.stringContaining(`${source.git} ${path} failed`)]);
