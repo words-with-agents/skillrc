@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { isNativeError } from "node:util/types";
 import { errorMessage } from "./errors.ts";
 import { isErrno, isRecord } from "./fs.ts";
 import { envName, type Places } from "fleethosts/places";
@@ -41,6 +42,12 @@ const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i
 /** One path segment that looks like a version: semver and the looser versions old registries hold. */
 const VERSION = /^[0-9A-Za-z](?:[0-9A-Za-z.+_-]{0,126}[0-9A-Za-z])?$/;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
+
+/**
+ * A dist-tag that no semver range can be. Some registries answer a range with its newest version,
+ * and `resolveNpm` takes no ranges.
+ */
+const TAG = /^(?!v+\d|v*[vx](?:\.|$))[a-z][\w.-]*$/i;
 
 /** Largest tarball downloaded, and the most it unpacks to. */
 const TARBALL_LIMIT = 100 * 1024 * 1024;
@@ -179,22 +186,24 @@ export function createCappedFetch(
   };
 }
 
+function verificationHash({ integrity, shasum }: { integrity?: unknown; shasum?: unknown }) {
+  if (typeof integrity === "string") {
+    const [algorithm, expected] = integrity.split(/-(.*)/s);
+    if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm))
+      return { algorithm, expected, encoding: "base64" } as const;
+  }
+  if (typeof shasum === "string" && shasum)
+    return { algorithm: "sha1", expected: shasum, encoding: "hex" } as const;
+  return undefined;
+}
+
 function verify(bytes: Uint8Array, dist: NpmDist, label: string) {
-  if (typeof dist.integrity === "string") {
-    const [algorithm, expected] = dist.integrity.split(/-(.*)/s);
-    if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm)) {
-      const actual = createHash(algorithm).update(bytes).digest("base64");
-      if (actual !== expected)
-        throw new Error(`${label}: tarball integrity mismatch (${algorithm})`);
-      return;
-    }
-  }
-  if (typeof dist.shasum === "string") {
-    if (createHash("sha1").update(bytes).digest("hex") !== dist.shasum)
-      throw new Error(`${label}: tarball shasum mismatch`);
-    return;
-  }
-  throw new Error(`${label}: the registry gave no integrity hash`);
+  const hash = verificationHash(dist);
+  if (!hash) throw new Error(`${label}: the registry gave no integrity hash`);
+  const { algorithm, expected, encoding } = hash;
+  if (createHash(algorithm).update(bytes).digest(encoding) === expected) return;
+  if (encoding === "hex") throw new Error(`${label}: tarball shasum mismatch`);
+  throw new Error(`${label}: tarball integrity mismatch (${algorithm})`);
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -255,7 +264,7 @@ interface NpmDist {
 
 interface NpmRequest {
   sendToken?: boolean;
-  /** What fetches the packument and the tarball. */
+  /** What fetches the registry's answers and the tarball. */
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 }
@@ -298,6 +307,34 @@ export function cachedNpm(
   return existsSync(dir) ? { name, dir, version: want, packageKey } : undefined;
 }
 
+/**
+ * What `<package>/<version or tag>` answered, or undefined when only the packument can tell:
+ * GitHub Packages, Azure Artifacts and JSR do not serve this path.
+ */
+async function readManifest(response: Response, name: string, want: string) {
+  const { status } = response;
+  // The packument would be refused too, or keep the caller waiting on a server in trouble.
+  if (status === 401 || status === 403 || status === 429 || status >= 500)
+    throw new Error(`npm ${name}: registry answered ${status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const manifest: unknown = await response.json().catch((error: unknown) => {
+    // A web page, not a dropped connection.
+    if (isNativeError(error) && error.name === "SyntaxError") return undefined;
+    throw error;
+  });
+  if (!isRecord(manifest) || manifest.name !== name || !isRecord(manifest.dist)) return undefined;
+  const { version, dist } = manifest;
+  if (typeof version !== "string" || (EXACT_VERSION.test(want) && version !== want))
+    return undefined;
+  // Huawei's mirror gives a path here.
+  if (typeof dist.tarball !== "string" || !urlOrigin(dist.tarball)) return undefined;
+  if (!verificationHash(dist)) return undefined;
+  return { version, dist };
+}
+
 /** Finds the version `spec` names, asking the registry unless the cache holds it. Writes nothing. */
 export async function resolveNpm(
   spec: string,
@@ -310,27 +347,43 @@ export async function resolveNpm(
   const { name, want, base, packageKey, folder } = npmPackage(spec, registry, cacheRoot);
   cancel?.throwIfAborted();
   const signal = deadline(30_000, cancel);
-  const requestPackument = (accept: string) =>
-    fetch(`${base}/${name.replace("/", "%2f")}`, {
+  const request = (path: string, accept: string, redirect?: "manual") =>
+    fetch(`${base}/${name.replace("/", "%2f")}${path}`, {
       headers: { accept, ...headers(sendToken) },
       signal,
+      redirect,
     });
-  let response = await requestPackument(
-    "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8",
-  );
-  if (response.status === 406 || response.status === 404) {
-    await response.body?.cancel();
-    response = await requestPackument("application/json");
-  }
-  if (!response.ok) throw new Error(`npm ${name}: registry answered ${response.status}`);
-  const packument: unknown = await response.json();
-  if (!isRecord(packument) || !isRecord(packument.versions))
-    throw new Error(`npm ${name}: unexpected registry response`);
-  const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
-  const tagged = tags[want];
-  const version = typeof tagged === "string" ? tagged : want;
-  const manifest = packument.versions[version];
-  const dist = isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {};
+  const requestPackument = async () => {
+    let response = await request(
+      "",
+      "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8",
+    );
+    if (response.status === 406 || response.status === 404) {
+      await response.body?.cancel();
+      response = await request("", "application/json");
+    }
+    if (!response.ok) throw new Error(`npm ${name}: registry answered ${response.status}`);
+    const packument: unknown = await response.json();
+    if (!isRecord(packument) || !isRecord(packument.versions))
+      throw new Error(`npm ${name}: unexpected registry response`);
+    const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
+    const tagged = EXACT_VERSION.test(want) ? undefined : tags[want];
+    const version = typeof tagged === "string" ? tagged : want;
+    const manifest = packument.versions[version];
+    return { version, dist: isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {} };
+  };
+  // A packument holds every version, megabytes for some packages, so ask for the one first. Its
+  // redirects are not followed: GitLab sends this path to npmjs even for a package it holds, where
+  // anyone can publish that name.
+  const single =
+    EXACT_VERSION.test(want) || TAG.test(want)
+      ? await readManifest(
+          await request(`/${encodeURIComponent(want)}`, "application/json", "manual"),
+          name,
+          want,
+        )
+      : undefined;
+  const { version, dist } = single ?? (await requestPackument());
   const { tarball, integrity, shasum } = dist;
   if (typeof tarball !== "string") throw new Error(`npm ${name}: no version or tag "${want}"`);
   if (!VERSION.test(version)) throw new Error(`npm ${name}: the registry gave an invalid version`);

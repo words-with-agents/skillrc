@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { create } from "tar";
-import { expect, it, onTestFinished } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { fetchNpm, resolveNpm } from "../src/io/npm.ts";
 import { places } from "./places.ts";
 
@@ -110,4 +111,140 @@ it("keeps only what a download needs of the registry's dist entry", async () => 
     });
   const release = await resolveNpm("pkg", "https://registry.example", "cache", { fetch });
   expect(release.dist).toEqual({ tarball: "t", integrity: "i", shasum: "s" });
+});
+
+/** Answers each path in `answers`, any other with a 404, and records what was asked for. */
+function answering(answers: Record<string, () => Response>) {
+  const asked: { path: string; token: string | null; redirect?: string }[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const path = (input as string).slice(base.length);
+    const token = new Headers(init?.headers).get("authorization");
+    asked.push({ path, token, redirect: init?.redirect });
+    return answers[path]?.() ?? new Response("not found", { status: 404 });
+  };
+  return { asked, fetch, paths: () => asked.map(({ path }) => path) };
+}
+const base = "https://registry.example";
+const dist = { tarball: `${base}/t.tgz`, integrity: "i", shasum: "s" };
+const packument = (latest = "2.0.0") =>
+  Response.json({ "dist-tags": { latest }, versions: { "1.0.0": { dist }, [latest]: { dist } } });
+
+it.each([
+  ["pkg", "/pkg/latest", "2.0.0"],
+  ["pkg@next-1", "/pkg/next-1", "3.0.0-rc.1"],
+  ["pkg@1.0.0+build", "/pkg/1.0.0%2Bbuild", "1.0.0+build"],
+  ["@acme/pkg@1.0.0", "/@acme%2fpkg/1.0.0", "1.0.0"],
+])("finds %s with one request for one version", async (spec, path, version) => {
+  vi.stubEnv("NPM_TOKEN", "secret");
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const name = spec.replace(/(?<=.)@.*/, "");
+  const server = answering({
+    [path]: () => Response.json({ name, version, dist: { ...dist, signatures: [] } }),
+  });
+  expect(await resolveNpm(spec, base, "cache", server)).toMatchObject({ name, version, dist });
+  await resolveNpm(spec, base, "cache", { fetch: server.fetch, sendToken: false });
+  expect(server.asked).toEqual([
+    { path, token: "Bearer secret", redirect: "manual" },
+    { path, token: null, redirect: "manual" },
+  ]);
+});
+
+it.each<[string, () => Response]>([
+  ["404", () => new Response("no", { status: 404 })],
+  ["405", () => new Response(null, { status: 405 })],
+  ["406", () => new Response(null, { status: 406 })],
+  ["400", () => new Response("no", { status: 400 })],
+  [
+    "a redirect to another registry",
+    () => new Response(null, { status: 302, headers: { location: "https://registry.npmjs.org/" } }),
+  ],
+  ["a web page", () => new Response("<html>")],
+  [
+    "a JSON syntax error from another realm",
+    () => {
+      const response = new Response();
+      vi.spyOn(response, "json").mockRejectedValue(runInNewContext("new SyntaxError()"));
+      return response;
+    },
+  ],
+  ["null", () => Response.json(null)],
+  ["no version", () => Response.json({ name: "pkg", dist })],
+  ["no tarball", () => Response.json({ name: "pkg", version: "9.0.0", dist: {} })],
+  [
+    "a tarball path",
+    () => Response.json({ name: "pkg", version: "9.0.0", dist: { tarball: "/t.tgz" } }),
+  ],
+  ["another package", () => Response.json({ name: "other", version: "9.0.0", dist })],
+])("asks for the packument after %s", async (_what, answer) => {
+  const server = answering({ "/pkg/latest": answer, "/pkg": packument });
+  expect(await resolveNpm("pkg", base, "cache", server)).toMatchObject({ version: "2.0.0", dist });
+  expect(server.paths()).toEqual(["/pkg/latest", "/pkg"]);
+});
+
+it("refuses a version other than the exact one asked for", async () => {
+  const server = answering({
+    "/pkg/1.5.0": () => Response.json({ name: "pkg", version: "2.0.0", dist }),
+    "/pkg": () =>
+      Response.json({ "dist-tags": { "1.5.0": "2.0.0" }, versions: { "2.0.0": { dist } } }),
+  });
+  await expect(resolveNpm("pkg@1.5.0", base, "cache", server)).rejects.toThrow(
+    'npm pkg: no version or tag "1.5.0"',
+  );
+});
+
+it.each(["^2", "~1.0", "1", "1.x", "x", "vx", "vx.x", "v1", "*", "a/b", ".."])(
+  "leaves %s, which can be a range or a path, to the packument",
+  async (want) => {
+    const server = answering({ "/pkg": packument });
+    await expect(resolveNpm(`pkg@${want}`, base, "cache", server)).rejects.toThrow(
+      `npm pkg: no version or tag "${want}"`,
+    );
+    expect(server.paths()).toEqual(["/pkg"]);
+  },
+);
+
+it.each([401, 403, 429, 500, 503])("asks once when the registry answers %i", async (status) => {
+  const server = answering({
+    "/pkg/latest": () => new Response("no", { status }),
+    "/pkg": packument,
+  });
+  await expect(resolveNpm("pkg", base, "cache", server)).rejects.toThrow(
+    `npm pkg: registry answered ${status}`,
+  );
+  expect(server.paths()).toEqual(["/pkg/latest"]);
+});
+
+it("asks once when the connection drops, before or during the answer", async () => {
+  const drop = () => {
+    throw new TypeError("fetch failed");
+  };
+  const cut = () => new Response(new ReadableStream({ pull: drop }));
+  for (const answer of [drop, cut]) {
+    const server = answering({ "/pkg/latest": answer, "/pkg": packument });
+    await expect(resolveNpm("pkg", base, "cache", server)).rejects.toThrow("fetch failed");
+    expect(server.paths()).toEqual(["/pkg/latest"]);
+  }
+});
+
+it.each([
+  ["one version", { "/pkg/latest": () => Response.json({ name: "pkg", version: "../x", dist }) }],
+  ["the packument", { "/pkg": () => packument("../x") }],
+])("refuses an invalid version from %s", async (_what, answers) => {
+  await expect(resolveNpm("pkg", base, "cache", answering(answers))).rejects.toThrow(
+    "npm pkg: the registry gave an invalid version",
+  );
+});
+
+it("gets the verification hash from the packument when the manifest omits it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "skillrc-npm-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const server = registry(root, base, "verified");
+  const pkg = await fetchNpm(places(), "pkg", base, join(root, "cache"), {
+    fetch: async (input, init) =>
+      input === `${base}/pkg/latest`
+        ? Response.json({ name: "pkg", version: "1.0.0", dist: { tarball: `${base}/package.tgz` } })
+        : server.fetch(input, init),
+  });
+  expect(server.requests).toHaveLength(1);
+  expect(readFileSync(join(pkg.dir, "value.txt"), "utf8")).toBe("verified");
 });
