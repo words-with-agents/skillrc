@@ -367,7 +367,7 @@ export async function resolveNpm(
     if (!isRecord(packument) || !isRecord(packument.versions))
       throw new Error(`npm ${name}: unexpected registry response`);
     const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
-    const tagged = tags[want];
+    const tagged = EXACT_VERSION.test(want) ? undefined : tags[want];
     const version = typeof tagged === "string" ? tagged : want;
     const manifest = packument.versions[version];
     return { version, dist: isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {} };

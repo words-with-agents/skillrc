@@ -184,7 +184,8 @@ it.each<[string, () => Response]>([
 it("refuses a version other than the exact one asked for", async () => {
   const server = answering({
     "/pkg/1.5.0": () => Response.json({ name: "pkg", version: "2.0.0", dist }),
-    "/pkg": packument,
+    "/pkg": () =>
+      Response.json({ "dist-tags": { "1.5.0": "2.0.0" }, versions: { "2.0.0": { dist } } }),
   });
   await expect(resolveNpm("pkg@1.5.0", base, "cache", server)).rejects.toThrow(
     'npm pkg: no version or tag "1.5.0"',
