@@ -2330,6 +2330,7 @@ describe("the index sites of one sync", () => {
     }) satisfies typeof fetch);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -2410,6 +2411,62 @@ describe("the index sites of one sync", () => {
       "b/.well-known/agent-skills/b.tar.gz",
     ]);
     expect(readFileSync(join(target, "b", "SKILL.md"), "utf8")).toBe(skillMd("b", "v1"));
+  });
+
+  it("asks one origin for no more than eight files at once", async () => {
+    publish("slow", "slow");
+    const routes: Routes = new Map();
+    serveIndexV2(
+      routes,
+      Array.from({ length: 12 }, (_, i) => ({
+        name: `skill-${i}`,
+        files: { "SKILL.md": skillMd(`skill-${i}`, "one") },
+      })),
+    );
+    for (const [path, route] of [...routes])
+      for (const id of ["x", "y", "z"]) routes.set(`/${id}${path}`, route);
+    sites.set("one", routes);
+    let running = 0;
+    let most = 0;
+    answer = async (site) => {
+      if (site === "slow") return new Promise((done) => setTimeout(done, 40));
+      most = Math.max(most, ++running);
+      await new Promise((done) => setTimeout(done, 5));
+      running--;
+    };
+    const source = (id: string, url: string) =>
+      ({ kind: "index", id, index: url, update: "auto", origin: planFile }) as const;
+    const report = await sync(
+      places,
+      host(() =>
+        plan([
+          source("slow", "https://slow.example/"),
+          ...["x", "y", "z"].map((id) => source(id, `https://one.example/${id}/`)),
+        ]),
+      ),
+    );
+    expect(report.errors).toEqual([]);
+    expect(most).toBe(8);
+  });
+
+  it("does not blame a site for the time this process was blocked", async () => {
+    vi.stubEnv("TOOLKIT_FETCH_WAIT_MS", "200");
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    for (const id of ["a", "b"]) publish(id, id);
+    let blocked = false;
+    answer = async (site, signal) => {
+      if (site !== "b" || blocked) return;
+      blocked = true;
+      // The answer arrives while another source's turn hashes or unpacks, and is read only after.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      await new Promise((done) => setImmediate(done));
+      signal?.throwIfAborted();
+    };
+    const report = await sync(places, engine("a", "b"));
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    // The limit `skills` puts on finding an index does not count that time either.
+    expect(timeout).not.toHaveBeenCalledWith(10_000);
   });
 
   it("leaves a site for its turn when those read ahead hold too much", async () => {
