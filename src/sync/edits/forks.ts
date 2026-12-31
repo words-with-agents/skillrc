@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { git } from "fleethosts/exec";
 import { type Places, placePaths } from "fleethosts/places";
 import {
@@ -58,6 +58,17 @@ function forkFolder(places: Places, clone: CachedClone, path: string): string {
 const mayLackFiles = (clone: CachedClone, path: string) =>
   clone.skillsOnly === true && !lstat(join(clone.dir, path, "SKILL.md"))?.isFile();
 
+/** Git lists the link itself, never the paths reached through it. */
+function hasLinkedParent(root: string, path: string) {
+  for (
+    let parent = dirname(path);
+    parent !== root && parent !== dirname(parent);
+    parent = dirname(parent)
+  )
+    if (lstat(parent)?.isSymbolicLink()) return true;
+  return false;
+}
+
 /** The fork's folder at `ref`, downloading only the repository's skills when that is enough. */
 export async function forkUpstream(
   places: Places,
@@ -76,7 +87,13 @@ export async function forkUpstream(
       cwd: join(cache, `${cloneKey(url, ref)}.git`),
       allowFail: true,
     });
-    if (existsSync(join(clone.dir, fork.path)) || listed.code !== 0 || listed.stdout !== "")
+    const dir = join(clone.dir, fork.path);
+    if (
+      existsSync(dir) ||
+      listed.code !== 0 ||
+      listed.stdout !== "" ||
+      hasLinkedParent(clone.dir, dir)
+    )
       clone = await fetch({});
   }
   return { dir: forkFolder(places, clone, fork.path), commit: clone.commit };

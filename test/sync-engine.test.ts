@@ -3116,6 +3116,22 @@ describe("a fork's downloads", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "refuses a file behind a linked parent without deleting the fork",
+    async () => {
+      const { commit, current, personal, work } = forked();
+      await sync(places, host(current), { offline: true });
+      git(work, "rm", "--quiet", "-r", "skills");
+      symlinkSync("archive", join(work, "skills"));
+      commit({ "archive/note": "a file\n", "archive/other/SKILL.md": skillMd("other") });
+
+      await expect(
+        mergeSkill(places, current(), "note", { editForks: recorder().editForks }),
+      ).rejects.toThrow();
+      expect(readFileSync(join(personal, "skills/note/more.md"), "utf8")).toBe("more\n");
+    },
+  );
+
   // Windows needs a permission to make links, and the transport is a shell script.
   it.skipIf(process.platform === "win32")(
     "follows a link in its folder, and refuses one that leads out of the repository",
