@@ -180,6 +180,10 @@ export async function fetchClone(
     if (!marked) throw new UserError(`${url} has never been fetched and --offline is set`);
     if (!existsSync(cache.tree))
       throw new UserError(`${url} has no cached checkout; run sync without --dry-run to repair it`);
+    if (readdirSync(root).some((file) => file.startsWith(`${key}.`) && file.endsWith(".pending")))
+      throw new UserError(
+        `${url} has an unfinished checkout; run sync without --dry-run to repair it`,
+      );
     if (!serves(marked)) throw partial();
     return { dir: cache.tree, ...marked };
   }
@@ -238,9 +242,10 @@ export async function fetchClone(
         await runGit(["init", "--quiet", "--bare", "--template=", "--", cache.repo]);
       }
       await allowed();
-      const filter = skillsOnly && !refused && !existsSync(whole);
+      const reason = readJsonOrNothing(whole);
+      const filter = skillsOnly && !refused && reason !== "server" && reason !== "tree";
       commit = await fetchCommit(url, ref, cache.repo, remote, filter);
-      if (refused) writeJson(whole, true);
+      if (refused) writeJson(whole, "server");
       if (written?.commit !== commit || !serves(written)) {
         const missing = await missingFiles(cache.repo, commit, skillsOnly, runGit);
         files = missing.files;
@@ -249,7 +254,7 @@ export async function fetchClone(
           await fetchFiles(files, cache.repo, remote);
           // A cache that needed every file gets the next ones with their commit, in one request.
           if (missing.all) {
-            if (skillsOnly) writeJson(whole, true);
+            if (skillsOnly) writeJson(whole, "tree");
             await runGit(["config", "--unset-all", `remote.${remote.name}.partialclonefilter`], {
               cwd: cache.repo,
             });
@@ -271,10 +276,12 @@ export async function fetchClone(
     try {
       if (written?.commit === commit && serves(written))
         return { dir: cache.tree, ...written, repo: cache.repo };
+      const paths = await writeTree(cache, commit, skillsOnly, runGit, signal);
+      if (paths.skillsOnly && readJsonOrNothing(whole) === "tree") rmSync(whole, { force: true });
       return {
         dir: cache.tree,
         commit,
-        ...(await writeTree(cache, commit, skillsOnly, runGit, signal)),
+        ...paths,
         repo: cache.repo,
         ...(written && written.commit !== commit ? { previous: written.commit } : {}),
       };

@@ -151,15 +151,16 @@ export async function checkForks(
           );
           const dir = forkFolder(places, now, fork.path);
           // Without its manifest a partial checkout can omit surviving files of the fork.
-          if (now.skillsOnly && !existsSync(join(dir, "SKILL.md")))
-            return (
-              await forkUpstream(
-                places,
-                { from: source.git, path: fork.path },
-                now.commit,
-                source.via !== undefined,
-              )
-            ).dir;
+          if (now.skillsOnly && !existsSync(join(dir, "SKILL.md"))) {
+            const full = await forkUpstream(
+              places,
+              { from: source.git, path: fork.path },
+              source.ref,
+              source.via !== undefined,
+            );
+            if (full.commit !== now.commit) throw new UserError("the fork moved during comparison");
+            return full.dir;
+          }
           return dir;
         },
       };

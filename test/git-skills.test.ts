@@ -326,6 +326,26 @@ describe("a clone of a repository's skills", () => {
     expect(readFileSync(join(dir, "skills/a/SKILL.md"), "utf8")).toBe("changed\n");
   });
 
+  it("resumes filtering after a root skill moves into a folder", async () => {
+    const { url, work, commit } = upstream({ ...FILES, "SKILL.md": "root" });
+    await fetchSkills(url);
+    git(work, "rm", "SKILL.md");
+    commit({});
+    await fetchSkills(url);
+    const next = commit({ "src/one.ts": "changed" });
+    await fetchSkills(url);
+    expect(missing(url, next)).toEqual(["src/one.ts"]);
+  });
+
+  it("rejects read-only access during checkout publication", async () => {
+    const { url } = upstream();
+    const { dir } = await fetchSkills(url, { skillsOnly: false });
+    write(dir + ".999999.pending", "{}");
+    await expect(fetchSkills(url, { skillsOnly: false, readOnly: true })).rejects.toThrow(
+      "unfinished checkout",
+    );
+  });
+
   it("ignores an unrelated remote named after the program", async () => {
     const { url, first } = upstream();
     write(gitConfig, CONFIG + '[remote "toolkit"]\n url = /unrelated\n');
