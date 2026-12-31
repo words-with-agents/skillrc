@@ -163,9 +163,7 @@ it.each<[string, () => Response]>([
     "a JSON syntax error from another realm",
     () => {
       const response = new Response();
-      response.json = async () => {
-        throw runInNewContext("new SyntaxError()");
-      };
+      vi.spyOn(response, "json").mockRejectedValue(runInNewContext("new SyntaxError()"));
       return response;
     },
   ],
