@@ -408,6 +408,39 @@ describe("editConfigText", () => {
   });
 });
 
+describe("a large JSON file", () => {
+  // The offset tree of a whole file takes many times the file's size, and ~/.claude.json grows to
+  // tens of MB.
+  it("is read and edited without a tree of the whole file", () => {
+    const parseTree = vi.spyOn(loadJsonc(), "parseTree");
+    try {
+      const text = `{"projects": {"/p": [{"display": "}\\\\\\"{"}]}, "mcpServers": {"a": 1}, "l": [1, 2]}`;
+      expect(parseConfigText(text, "json")).toEqual(JSON.parse(text));
+      const edits = [set("a", 2), set("b", 3), { path: ["l"], item: 1 }];
+      expect(editConfigText(text, edits, "json")).toBe(
+        text.replace(`"a": 1`, `"a": 2, "b": 3`).replace("[1, 2]", "[1]"),
+      );
+      expect(parseTree).not.toHaveBeenCalled();
+    } finally {
+      parseTree.mockRestore();
+    }
+  });
+
+  it("reads escaped keys right, which JSON.parse in Node 24 may not, and no key's prototype", () => {
+    const text = `{"":{},"\\u00e9":1,"__proto__":{"x":[{}]}}`;
+    const root = parseConfigText(text, "json")!;
+    expect(Object.keys(root)).toEqual(["", "é", "__proto__"]);
+    const inner = valueAt(parseConfigText(`{"__proto__":{"x":[{}]}}`, "json"), ["__proto__", "x"]);
+    expect(Object.getPrototypeOf((inner as unknown[])[0])).toBe(null);
+    expect(editConfigText(text, [{ path: ["é"], value: 2 }], "json")).toBe(text.replace("1", "2"));
+  });
+
+  it("still refuses an object nested too deeply", () => {
+    const text = `{"a":${"[".repeat(50_000)}${"]".repeat(50_000)}}`;
+    expect(() => editConfigText(text, [set("x", 1)], "json")).toThrow("nested too deeply to edit");
+  });
+});
+
 describe("editConfigFile", () => {
   const setup = (text = `{\n  "keep": true\n}\n`) => {
     const dir = tempDir();

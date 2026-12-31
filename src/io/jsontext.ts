@@ -1,6 +1,6 @@
 // What the two JSON editors (configfile.ts, jsonedit.ts) share: how they read a file's layout, and
 // write a new value to match it (line endings, indentation, where a line starts), and the members
-// of a jsonc-parser tree.
+// of a jsonc-parser tree, or of one that has only the members along a path.
 import { createRequire } from "node:module";
 import type { Node } from "jsonc-parser";
 
@@ -68,4 +68,74 @@ export function memberParts(member: Node): [key: Node, value: Node] {
   if (key === undefined || value === undefined)
     throw new Error("a JSON member lacks its key or value");
   return [key, value];
+}
+
+/**
+ * The jsonc-parser tree of `text`, which JSON.parse accepted, with children only for the objects
+ * along `path` and for a list at its end, so it stays small however large the file is. A scalar's
+ * node has the type "null" and no value: an edit needs only where it is.
+ */
+export function pathTree(text: string, path: readonly string[]): Node {
+  let at = 0;
+  const skipSpace = () => {
+    while (text.charCodeAt(at) <= 32) at++;
+  };
+  const skipString = () => {
+    let escapes: number;
+    do {
+      at = text.indexOf('"', at + 1);
+      escapes = 0;
+      while (text[at - 1 - escapes] === "\\") escapes++;
+    } while (escapes % 2 === 1);
+    at++;
+  };
+  const skipValue = () => {
+    let depth = 0;
+    do {
+      const c = text[at];
+      if (c === '"') skipString();
+      else if (c === "{" || c === "[") {
+        depth++;
+        at++;
+      } else if (c === "}" || c === "]") {
+        depth--;
+        at++;
+      } else if (depth > 0) at++;
+      else while (/[^\s,\]}]/.test(text.charAt(at))) at++;
+    } while (depth > 0);
+  };
+  /** `rest` is the path from this value on; undefined off the path. */
+  const node = (rest: readonly string[] | undefined): Node => {
+    const offset = at;
+    const open = text[at];
+    const type = open === "{" ? "object" : open === "[" ? "array" : "null";
+    if (!rest || type !== (rest.length > 0 ? "object" : "array")) {
+      skipValue();
+      return { type, offset, length: at - offset };
+    }
+    const children: Node[] = [];
+    at++;
+    skipSpace();
+    while (text[at] !== "}" && text[at] !== "]") {
+      children.push(type === "object" ? member(rest) : node(undefined));
+      skipSpace();
+      if (text[at] === ",") at++;
+      skipSpace();
+    }
+    at++;
+    return { type, offset, length: at - offset, children };
+  };
+  const member = ([name, ...rest]: readonly string[]): Node => {
+    const offset = at;
+    skipString();
+    const value: string = JSON.parse(text.slice(offset, at));
+    const key: Node = { type: "string", offset, length: at - offset, value };
+    skipSpace();
+    at++;
+    skipSpace();
+    const item = node(value === name ? rest : undefined);
+    return { type: "property", offset, length: at - offset, children: [key, item] };
+  };
+  skipSpace();
+  return node(path);
 }

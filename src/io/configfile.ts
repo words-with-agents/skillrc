@@ -5,7 +5,8 @@
 //
 // jsonc-parser's `modify` is not used for the edits: it moves a comment that trails the last member
 // behind a new one, deletes a neighbour's comments with a removed member, and reformats every
-// member on a one-line object's line. Its offset tree places the edits here instead.
+// member on a one-line object's line. An offset tree places the edits here instead. These files grow
+// to tens of MB, so strict JSON is read with JSON.parse, and its tree has only the edited path.
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -35,6 +36,7 @@ import {
   lineStart,
   loadJsonc,
   memberParts,
+  pathTree,
   startsLine,
 } from "./jsontext.ts";
 import type { Places } from "fleethosts/places";
@@ -106,9 +108,64 @@ function valueOf(node: Node): unknown {
   return node.value;
 }
 
-/** The object `text` holds. Throws ConfigEditError when it does not parse or is not an object. */
-function parseConfigText(text: string, format: ConfigFormat): Record<string, unknown> {
-  return objectValue(treeOf(withoutBom(text), format));
+/** Past this, jsonc-parser reads the file: its recursion decides what is too deep to edit. */
+const MAX_NATIVE_DEPTH = 500;
+
+/**
+ * Takes the prototype off every object JSON.parse made in `value`, so no key reaches
+ * Object.prototype. Returns false when jsonc-parser has to read the text instead: it nests too
+ * deeply, or a key holds a backslash. V8 can match a key written with an escape by its raw text
+ * (Node 24 reads the key of `{"":{},"\u00e9":1}` as a backslash), and such a key always holds one.
+ */
+function dropPrototypes(value: unknown, depth = 0): boolean {
+  if (depth > MAX_NATIVE_DEPTH) return false;
+  if (Array.isArray(value)) return value.every((item) => dropPrototypes(item, depth + 1));
+  if (!isRecord(value)) return true;
+  Object.setPrototypeOf(value, null);
+  return Object.keys(value).every(
+    (key) => !key.includes("\\") && dropPrototypes(value[key], depth + 1),
+  );
+}
+
+interface ParsedConfig {
+  root: Record<string, unknown>;
+  /** The offset tree, complete at least along `path`. */
+  tree: (path: KeyPath) => Node;
+}
+
+/** What `text` holds. Throws ConfigEditError when it does not parse or is not an object. */
+function parseConfigText(text: string, format: ConfigFormat): ParsedConfig {
+  if (format === "json") {
+    let root: unknown;
+    try {
+      root = JSON.parse(text);
+    } catch {
+      // jsonc-parser reads it below, and names the offset of the error.
+    }
+    if (isRecord(root) && dropPrototypes(root))
+      return { root, tree: (path) => pathTree(text, path) };
+  }
+  const tree = treeOf(text, format);
+  return { root: objectValue(tree), tree: () => tree };
+}
+
+/**
+ * Whether `value`, read from JSON, is `expected`. Compares in place, since the canonical text of a
+ * large file takes several times its size; that text decides only where the two differ.
+ */
+function holds(value: unknown, expected: unknown): boolean {
+  if (value === expected) return true;
+  if (Array.isArray(value) && Array.isArray(expected) && value.length === expected.length)
+    return value.every((item, index) => holds(item, expected[index]));
+  if (isRecord(value) && isRecord(expected)) {
+    const keys = Object.keys(value);
+    if (
+      keys.length === Object.keys(expected).length &&
+      keys.every((key) => Object.hasOwn(expected, key) && holds(value[key], expected[key]))
+    )
+      return true;
+  }
+  return sameValue(value, expected);
 }
 
 /** The value at `path` in `root`, or undefined when any key on the way is missing. */
@@ -358,7 +415,6 @@ function editListItem(
   if (list.type !== "array") throw new ConfigEditError(`${where} is not a list`);
   const items = list.children ?? [];
   const at = items[index];
-  const { applyEdits } = loadJsonc();
   if (value === undefined) return at ? applyEdits(text, removeMember(place, list, at)) : text;
   if (at && insert) return applyEdits(text, [insertBefore(place, list, index, at, value)]);
   if (at) {
@@ -434,7 +490,7 @@ function placeRun(place: Place, root: Node, edits: readonly KeyEdit[], start: nu
 }
 
 /** `text` with `edits`, which do not overlap, copied once however many there are. */
-function applyRun(text: string, edits: readonly Edit[]): string {
+function applyEdits(text: string, edits: readonly Edit[]): string {
   const parts: string[] = [];
   let from = 0;
   for (const { offset, length, content } of edits.toSorted((a, b) => a.offset - b.offset)) {
@@ -460,17 +516,13 @@ function editOnce(place: Place, root: Node, { path, value, item: index, insert }
       if (index !== undefined && index !== 0)
         throw new ConfigEditError(`${where} has no item ${index}`);
       const inner = index === undefined ? value : [value];
-      return loadJsonc().applyEdits(
-        text,
-        insertMember(place, object, key, nest(path.slice(i + 1), inner)),
-      );
+      return applyEdits(text, insertMember(place, object, key, nest(path.slice(i + 1), inner)));
     }
     const [, node] = memberParts(member);
     const last = i === path.length - 1;
     if (last && index !== undefined)
       return editListItem(place, node, where, { index, value, insert });
     if (last) {
-      const { applyEdits } = loadJsonc();
       if (value === undefined) return applyEdits(text, removeMember(place, object, member));
       return applyEdits(text, [replaceValue(place, member, value)]);
     }
@@ -490,14 +542,15 @@ function editOnce(place: Place, root: Node, { path, value, item: index, insert }
 function editConfigText(text: string, edits: readonly KeyEdit[], format: ConfigFormat): string {
   let out = withoutBom(text);
   const bom = text.slice(0, text.length - out.length);
-  let root = treeOf(out, format);
-  let expected = objectValue(root);
+  let config = parseConfigText(out, format);
+  let expected = config.root;
   for (let done = 0; done < edits.length;) {
     const place: Place = { text: out, ...layoutOf(out) };
+    const root = config.tree(edits[done]!.path);
     // Placed one by one, each would parse the whole file again.
     const run = placeRun(place, root, edits, done);
-    out = run ? applyRun(out, run.placed) : editOnce(place, root, edits[done]!);
-    root = treeOf(out, format);
+    out = run ? applyEdits(out, run.placed) : editOnce(place, root, edits[done]!);
+    config = parseConfigText(out, format);
     const placed = edits.slice(done, done + (run?.count ?? 1));
     for (const { path, value, item, insert } of placed)
       expected =
@@ -506,7 +559,7 @@ function editConfigText(text: string, edits: readonly KeyEdit[], format: ConfigF
           : withItem(expected, path, item, value, insert);
     done += placed.length;
   }
-  if (!sameValue(objectValue(root), expected))
+  if (!holds(config.root, expected))
     throw new ConfigEditError("the edit could not be placed in its text");
   return bom + out;
 }
@@ -620,7 +673,7 @@ export function readConfigFile(
   const text = readText(file);
   if (text === undefined) return {};
   try {
-    return { root: parseConfigText(text, format) };
+    return { root: parseConfigText(withoutBom(text), format).root };
   } catch (error) {
     if (error instanceof ConfigEditError) return { error: `${tildify(file)}: ${error.message}` };
     throw error;
@@ -668,7 +721,7 @@ export function editConfigFile(
     let root: Record<string, unknown> | undefined;
     if (snapshot !== undefined)
       try {
-        root = parseConfigText(snapshot, format);
+        root = parseConfigText(withoutBom(snapshot), format).root;
       } catch (error) {
         if (error instanceof ConfigEditError)
           return { changed: false, error: `${tildify(file)}: ${error.message}` };
