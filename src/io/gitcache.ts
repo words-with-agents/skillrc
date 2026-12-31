@@ -200,18 +200,27 @@ export async function fetchClone(
     serves(written)
   )
     return { dir: cache.tree, ...written, repo: cache.repo };
+  const name = `${places.program}-${key}`;
+  const whole = join(cache.repo, `${places.program}-whole.json`);
   const allowed = async () => {
     const problem = await check?.(url, cache.repo);
     if (problem) throw new UserError(problem);
+    // Git appends command-line URLs after configured ones and fetches from the first.
+    const inherited = await runGit(["config", "--get-all", `remote.${name}.url`], {
+      cwd: cache.repo,
+      allowFail: true,
+    });
+    if (inherited.code !== 1) throw new UserError(`cannot isolate git remote ${name}`);
   };
   const remote: Remote = {
-    name: places.program,
+    name,
+    refs: `refs/${places.program}`,
     config: [
       ...(check ? NO_GIT_REDIRECTS : []),
       // Named for each command only, so the URL is not stored and git, which downloads a missing
       // file by itself when it can, has nowhere to ask.
       "-c",
-      `remote.${places.program}.url=${url}`,
+      `remote.${name}.url=${url}`,
       ...(signal ? ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"] : []),
     ],
     runGit,
@@ -229,8 +238,9 @@ export async function fetchClone(
         await runGit(["init", "--quiet", "--bare", "--template=", "--", cache.repo]);
       }
       await allowed();
-      // git remembers the filter for later fetches.
-      commit = await fetchCommit(url, ref, cache.repo, remote, fresh && skillsOnly && !refused);
+      const filter = skillsOnly && !refused && !existsSync(whole);
+      commit = await fetchCommit(url, ref, cache.repo, remote, filter);
+      if (refused) writeJson(whole, true);
       if (written?.commit !== commit || !serves(written)) {
         const missing = await missingFiles(cache.repo, commit, skillsOnly, runGit);
         files = missing.files;
@@ -238,10 +248,12 @@ export async function fetchClone(
           await allowed();
           await fetchFiles(files, cache.repo, remote);
           // A cache that needed every file gets the next ones with their commit, in one request.
-          if (missing.all)
+          if (missing.all) {
+            if (skillsOnly) writeJson(whole, true);
             await runGit(["config", "--unset-all", `remote.${remote.name}.partialclonefilter`], {
               cwd: cache.repo,
             });
+          }
         }
       }
     } catch (error) {
@@ -388,6 +400,7 @@ function removeInterruptedFetchLocks(repo: string, places: Places) {
 }
 
 interface Remote {
+  refs: string;
   name: string;
   /** What names its URL, and how to talk to it. */
   config: readonly string[];
@@ -402,10 +415,9 @@ async function fetchCommit(
   url: string,
   ref: string | undefined,
   repo: string,
-  { name, config, runGit }: Remote,
+  { name, refs, config, runGit }: Remote,
   filter: boolean,
 ): Promise<string> {
-  const refs = `refs/${name}`;
   const fetch = [
     ...config,
     "fetch",

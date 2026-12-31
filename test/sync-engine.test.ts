@@ -2957,6 +2957,7 @@ describe("a git source's downloads", () => {
 
   it("compares a fork with the source's own download", async () => {
     const team = remote();
+    team.commit({ "skills/note/readme": "kept", "src/other.ts": "other" });
     const base = team.head();
     const personal = join(root, "personal");
     write(join(personal, "skills/note/SKILL.md"), skillMd("note", "mine"));
@@ -2973,7 +2974,12 @@ describe("a git source's downloads", () => {
     const report = await sync(places, engine);
     expect(report.errors).toEqual([]);
     expect(report.pending.map((entry) => entry.skill)).toEqual(["note"]);
-    expect(checkedOut()).toEqual(["SKILL.md", "SKILL.md"]);
+    expect(checkedOut()).toEqual(["SKILL.md", "SKILL.md", "readme"]);
+    const work = join(root, "upstream", "team");
+    git(work, "rm", "--quiet", "skills/note/SKILL.md");
+    team.commit({ "README.md": "changed" });
+    const removed = await sync(places, engine);
+    expect(removed.pending).toMatchObject([{ skill: "note", files: ["SKILL.md"] }]);
   });
 });
 

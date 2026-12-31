@@ -326,15 +326,22 @@ describe("a clone of a repository's skills", () => {
     expect(readFileSync(join(dir, "skills/a/SKILL.md"), "utf8")).toBe("changed\n");
   });
 
+  it("ignores an unrelated remote named after the program", async () => {
+    const { url, first } = upstream();
+    write(gitConfig, CONFIG + '[remote "toolkit"]\n url = /unrelated\n');
+    expect((await fetchSkills(url)).commit).toBe(first);
+  });
+
   it("writes only the skills of a repository it has whole, at the next commit", async () => {
     const { url, commit } = upstream();
     await fetchSkills(url, { skillsOnly: false });
-    commit({ "src/one.ts": "changed\n" });
+    const next = commit({ "src/one.ts": "changed\n" });
     expect(
       await requests(async () => {
         expect(filesIn((await fetchSkills(url)).dir)).toEqual(SKILLS);
       }),
     ).toBe(1);
+    expect(missing(url, next)).toEqual(["src/one.ts"]);
   });
 });
 
