@@ -13,6 +13,7 @@ import {
   hashDir,
   isCommitRef,
   lstat,
+  nameKey,
   repoKey,
   sha256,
   UserError,
@@ -55,8 +56,8 @@ function forkFolder(places: Places, clone: CachedClone, path: string): string {
 }
 
 /** A partial checkout is sure to have every file of a folder only when that folder has a SKILL.md. */
-const mayLackFiles = (clone: CachedClone, path: string) =>
-  clone.skillsOnly === true && !lstat(join(clone.dir, path, "SKILL.md"))?.isFile();
+const mayLackFiles = (clone: CachedClone, dir: string) =>
+  clone.skillsOnly === true && !lstat(join(dir, "SKILL.md"))?.isFile();
 
 /** Git lists the link itself, never the paths reached through it. */
 function hasLinkedParent(root: string, path: string) {
@@ -81,20 +82,20 @@ export async function forkUpstream(
   const fetch = (options: { skillsOnly?: boolean; readOnly?: boolean }) =>
     fetchClone(places, url, ref, cache, { ...options, check: team ? teamGitProblem : undefined });
   let clone = await fetch({ skillsOnly: true, readOnly });
-  if (mayLackFiles(clone, fork.path)) {
-    // Nothing to download for a skill that upstream deleted, whose every new commit comes here.
-    const listed = await git(["ls-tree", "--full-tree", clone.commit, "--", fork.path], {
-      cwd: join(cache, `${cloneKey(url, ref)}.git`),
-      allowFail: true,
-    });
-    const dir = join(clone.dir, fork.path);
-    if (
-      existsSync(dir) ||
-      listed.code !== 0 ||
-      listed.stdout !== "" ||
-      hasLinkedParent(clone.dir, dir)
-    )
-      clone = await fetch({});
+  const dir = forkFolder(places, clone, fork.path);
+  if (mayLackFiles(clone, dir)) {
+    if (existsSync(dir) || hasLinkedParent(clone.dir, dir)) clone = await fetch({});
+    else {
+      // Git pathspecs can miss a replacement file on a case-insensitive filesystem.
+      const listed = await git(["ls-tree", "-rz", "--name-only", "--full-tree", clone.commit], {
+        cwd: join(cache, `${cloneKey(url, ref)}.git`),
+        allowFail: true,
+      });
+      const fold = (path: string) => path.split("/").map(nameKey).join("/");
+      const key = fold(fork.path);
+      if (listed.code !== 0 || listed.stdout.split("\0").some((file) => fold(file) === key))
+        clone = await fetch({});
+    }
   }
   return { dir: forkFolder(places, clone, fork.path), commit: clone.commit };
 }
@@ -185,7 +186,8 @@ export async function checkForks(
               skillsOnly: true,
             },
           );
-          if (mayLackFiles(now, fork.path)) {
+          const dir = forkFolder(places, now, fork.path);
+          if (mayLackFiles(now, dir)) {
             const full = await forkUpstream(
               places,
               { from: source.git, path: fork.path },
@@ -195,7 +197,7 @@ export async function checkForks(
             if (full.commit !== now.commit) throw new UserError("the fork moved during comparison");
             return full.dir;
           }
-          return forkFolder(places, now, fork.path);
+          return dir;
         },
       };
     } else {

@@ -3116,6 +3116,14 @@ describe("a fork's downloads", () => {
     });
   });
 
+  it("checks the full tree for a file replacing the fork under a different case", async () => {
+    const { commit, held, run, work } = forked();
+    git(work, "rm", "--quiet", "-r", "skills/note");
+    commit({ "skills/Note": "a file\n" });
+    await run();
+    expect(held()).toContain("skills/Note");
+  });
+
   it.skipIf(process.platform === "win32")(
     "refuses a file behind a linked parent without deleting the fork",
     async () => {
