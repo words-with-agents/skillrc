@@ -2394,8 +2394,19 @@ describe("the index sites of one sync", () => {
         skillMd("b", "other version"),
       );
     asked.length = 0;
-    expect((await sync(places, engine("a", "b"))).ok).toBe(true);
-    expect(asked.filter((path) => path.endsWith(".tar.gz"))).toEqual([
+    const slow = ["c", "d", "e", "f"];
+    for (const id of slow) publish(id, id);
+    const reading = new Set<string>();
+    let most = 0;
+    answer = async (site) => {
+      reading.add(site);
+      most = Math.max(most, reading.size);
+      if (slow.includes(site)) await new Promise((done) => setTimeout(done, 50));
+      reading.delete(site);
+    };
+    expect((await sync(places, engine("a", "b", ...slow))).ok).toBe(true);
+    expect(most).toBeLessThanOrEqual(4);
+    expect(asked.filter((path) => /^[ab]\/.*\.tar\.gz$/.test(path))).toEqual([
       "b/.well-known/agent-skills/b.tar.gz",
     ]);
     expect(readFileSync(join(target, "b", "SKILL.md"), "utf8")).toBe(skillMd("b", "v1"));

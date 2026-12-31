@@ -1,6 +1,6 @@
 import { type Places, placePaths } from "fleethosts/places";
 import type { IndexSource } from "../plan.ts";
-import { sourceState, type State } from "../state.ts";
+import { sourceState, type SourceState, type State } from "../state.ts";
 import { discard, type IndexRead, readIndex } from "./fetch.ts";
 
 // The websites of one sync, each read before its source's turn.
@@ -55,8 +55,9 @@ export function prefetchIndexSources(
   const queue = sources.map(prepare);
   const started = new Map<IndexSource, ReturnType<typeof prepare>>();
   const active = new Set<Promise<void>>();
+  let foreground = false;
   const start = () => {
-    while (active.size < 4 && held < HELD_LIMIT) {
+    while (!signal.aborted && active.size < (foreground ? 3 : 4) && held < HELD_LIMIT) {
       const job = queue.shift();
       if (!job) break;
       started.set(job.source, job);
@@ -70,18 +71,39 @@ export function prefetchIndexSources(
   start();
 
   return {
-    /** What was read of `source`, or nothing when its turn has to read it. */
-    take: async (source: IndexSource): Promise<IndexRead | undefined> => {
+    take: async (source: IndexSource, current: SourceState): Promise<IndexRead> => {
       const job = started.get(source);
-      if (!job) {
+      if (job) {
+        started.delete(source);
+        job.letGo();
+        start();
+        const ahead = await job.promise;
+        // An edit or a missing copy can make a skipped archive necessary again.
+        if (ahead?.budget.stillUnchanged(current)) return ahead;
+        if (ahead) await discard(ahead);
+      } else {
         const at = queue.findIndex((waiting) => waiting.source === source);
         if (at !== -1) queue.splice(at, 1);
-        return undefined;
       }
-      started.delete(source);
-      job.letGo();
-      start();
-      return job.promise;
+      // Reserve the next free slot for this turn before starting more sites.
+      foreground = true;
+      try {
+        if (active.size >= 4) await Promise.race(active);
+        signal.throwIfAborted();
+        const read = readIndex(
+          places,
+          placePaths(places).store(source.id),
+          source,
+          current,
+          signal,
+        );
+        // The caller needs the refusal details even when the handle rejects.
+        await read.handle.catch(() => {});
+        return read;
+      } finally {
+        foreground = false;
+        start();
+      }
     },
     async finish() {
       controller.abort();

@@ -119,15 +119,6 @@ export const discard = (read: IndexRead) =>
     () => {},
   );
 
-/** Opens the read made before this turn, or a new one when there is none or its skips are stale. */
-async function openIndex(source: IndexSource, state: SourceState, ctx: SourceContext) {
-  const ahead = await ctx.indexAhead?.(source);
-  // This turn may have found an edit or lost a copy since, so an archive skipped then is needed.
-  if (ahead?.budget.stillUnchanged(state)) return ahead;
-  if (ahead) await discard(ahead);
-  return readIndex(ctx.places, ctx.storeDir, source, state, ctx.signal);
-}
-
 export async function syncVendored(
   source: VendoredSource,
   state: SourceState,
@@ -344,6 +335,8 @@ function indexBudget(
       } catch (error) {
         return skip(name, errorMessage(error));
       }
+      // A zip can expand beyond the bytes already charged for the response.
+      if (!unpacked && size > body.byteLength) received?.(size - body.byteLength);
       if (files > SKILL_LIMITS.files)
         return skip(name, `it holds more than ${SKILL_LIMITS.files} files`);
       if (digest !== undefined) measured.set(name, { digest, files, bytes: size, depth });
@@ -714,7 +707,9 @@ async function fetchVendored(
   let opened: Opened;
   try {
     opened = await openVendored(source, state, ctx, out.warnings, async (index) => {
-      site.read = await openIndex(index, state, ctx);
+      site.read = ctx.indexAhead
+        ? await ctx.indexAhead(index, state)
+        : readIndex(ctx.places, ctx.storeDir, index, state, ctx.signal);
       return site.read.handle;
     });
   } catch (error) {
