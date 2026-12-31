@@ -23,6 +23,7 @@ export {
 export { pendingGitBase, pendingNpmRevision } from "./sources/fetch.ts";
 export { prefetchClones } from "./sources/clones.ts";
 export { prefetchGitSources } from "./sources/git.ts";
+export { prefetchIndexSources } from "./sources/indexes.ts";
 export { prefetchNpmSources } from "./sources/npm.ts";
 export { storePaths } from "./sources/store.ts";
 

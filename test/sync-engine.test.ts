@@ -2305,6 +2305,138 @@ describe("a digest-bearing index", () => {
   });
 });
 
+describe("the index sites of one sync", () => {
+  const sites = new Map<string, Routes>();
+  let asked: string[];
+  let answer: (site: string, signal: AbortSignal | null | undefined) => Promise<void> | void;
+
+  beforeEach(() => {
+    sites.clear();
+    asked = [];
+    answer = () => {};
+    vi.stubGlobal("fetch", (async (input, init) => {
+      const { hostname, pathname } = new URL(
+        input instanceof Request ? input.url : input.toString(),
+      );
+      const site = hostname.replace(".example", "");
+      asked.push(`${site}${pathname}`);
+      await answer(site, init?.signal);
+      const route = sites.get(site)?.get(pathname);
+      if (!route) return new Response(null, { status: 404 });
+      return new Response(
+        typeof route.body === "string" ? route.body : Uint8Array.from(route.body),
+        { headers: { "content-type": route.type } },
+      );
+    }) satisfies typeof fetch);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const publish = (site: string, text: string, extra: Record<string, Buffer> = {}) => {
+    const routes: Routes = new Map();
+    const names = ["shared", site];
+    serveIndexV2(
+      routes,
+      names.map((name) => ({ name, files: { "SKILL.md": skillMd(name, text), ...extra } })),
+    );
+    sites.set(site, routes);
+  };
+  const engine = (...ids: string[]) =>
+    host(() =>
+      plan(
+        ids.map((id) => ({
+          kind: "index",
+          id,
+          index: `https://${id}.example/`,
+          update: "auto",
+          origin: planFile,
+        })),
+      ),
+    );
+  const indexOf = (site: string) => `${site}/.well-known/agent-skills/index.json`;
+  const asks = (path: string) => asked.filter((each) => each === path).length;
+
+  it("reads four sites at once, asks a failed one no more, and applies them in plan order", async () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    for (const id of ids) publish(id, id);
+    const reading = new Map<string, number>();
+    let most = 0;
+    answer = async (site) => {
+      reading.set(site, (reading.get(site) ?? 0) + 1);
+      most = Math.max(most, [...reading.values()].filter(Boolean).length);
+      // The first site answers last, and the second never does.
+      await new Promise((done) => setTimeout(done, site === "a" ? 40 : 10));
+      reading.set(site, reading.get(site)! - 1);
+      if (site === "b") throw new Error("connection dropped");
+    };
+    const report = await sync(places, engine(...ids));
+    expect(most).toBe(4);
+    expect(new Set(asked).size).toBe(asked.length);
+    expect(report.sources.map(({ id, status }) => `${id} ${status}`)).toEqual([
+      "a installed",
+      "b error",
+      ...["c", "d", "e", "f"].map((id) => `${id} installed`),
+    ]);
+    expect(report.shadowed.map(({ winner, loser }) => `${winner} ${loser}`)).toEqual(
+      ["c", "d", "e", "f"].map((id) => `a ${id}`),
+    );
+    expect(readFileSync(join(target, "shared", "SKILL.md"), "utf8")).toBe(skillMd("shared", "a"));
+  });
+
+  it("reads a site again when its turn finds that a skipped archive is needed", async () => {
+    for (const id of ["a", "b"]) publish(id, "v1");
+    expect((await sync(places, engine("a", "b"))).ok).toBe(true);
+    // As a publication leaves them when the sync is killed before it saves the state.
+    for (const part of ["live", "base"])
+      writeFileSync(
+        join(places.state, "store", "b", part, "b", "SKILL.md"),
+        skillMd("b", "other version"),
+      );
+    asked.length = 0;
+    expect((await sync(places, engine("a", "b"))).ok).toBe(true);
+    expect(asked.filter((path) => path.endsWith(".tar.gz"))).toEqual([
+      "b/.well-known/agent-skills/b.tar.gz",
+    ]);
+    expect(readFileSync(join(target, "b", "SKILL.md"), "utf8")).toBe(skillMd("b", "v1"));
+  });
+
+  it("leaves a site for its turn when those read ahead hold too much", async () => {
+    const ids = ["a", "b", "c", "d"];
+    // Two skills of 12 MB unpacked in each site: three sites are past the limit together.
+    for (const id of ids) publish(id, id, { "data.txt": Buffer.alloc(12 * 1024 * 1024) });
+    const late = Promise.withResolvers<void>();
+    // The first site answers only once a later one was given up.
+    answer = (site, signal) => {
+      if (site === "a") return late.promise;
+      signal?.addEventListener("abort", () => late.resolve(), { once: true });
+    };
+    const report = await sync(places, engine(...ids));
+    expect(report.errors).toEqual([]);
+    expect(report.sources.map(({ status }) => status)).toEqual(ids.map(() => "installed"));
+    expect(Math.max(...ids.map((id) => asks(indexOf(id))))).toBe(2);
+  });
+
+  it("stops every read when the sync is stopped", async () => {
+    vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "200");
+    const ids = ["a", "b", "c", "d", "e"];
+    let stopped = 0;
+    answer = (_, signal) =>
+      new Promise((_done, fail) => {
+        const stop = () => {
+          stopped++;
+          fail(new Error("stopped"));
+        };
+        if (signal?.aborted) stop();
+        else signal?.addEventListener("abort", stop, { once: true });
+      });
+    await expect(sync(places, engine(...ids))).rejects.toThrow("was stopped after 0.2 s");
+    expect(stopped).toBe(asked.length);
+    expect(asks(indexOf("d"))).toBe(1);
+    expect(asked.some((path) => path.startsWith("e/"))).toBe(false);
+  });
+});
+
 it("keeps the previous index skill and state when staging times out", async () => {
   const routes: Routes = new Map();
   vi.stubGlobal("fetch", ((input) => {

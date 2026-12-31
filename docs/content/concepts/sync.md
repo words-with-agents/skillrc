@@ -26,7 +26,7 @@ After each source, the sync saves changes to `state.json`; a new `fetchedAt` dat
 
 The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `npm`, `index`) in `live/<name>`, `base/<name>` and `upstream/<name>`. Working `clone` and `local` sources link in place so edits appear immediately. A real sync fetches up to four clones together, never two that share a folder or repository, and merges them in plan order.
 
-A sync reads an `index` source's index every time, but downloads an archive only when its `digest` differs from the one the installed copy came from. A skill without a `digest` is downloaded on every sync.
+A sync reads an `index` source's index every time, but downloads an archive only when its `digest` differs from the one the installed copy came from. It reads up to four sites together and applies them in plan order. A skill without a `digest` is downloaded on every sync.
 
 From a `git` source's repository, a sync downloads only the folders that hold a `SKILL.md`. It downloads every file when a source of that repository sets `files` or is a working `clone`, when a skill is at the root or holds a link, or when most files belong to skills. A fork's upstream is downloaded the same way, or whole when its folder there has no `SKILL.md`.
 

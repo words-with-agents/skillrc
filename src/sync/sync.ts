@@ -326,6 +326,7 @@ async function runSync(
         session.prefetch?.finish(),
         session.prefetchNpm?.finish(),
         session.prefetchClone?.finish(),
+        session.prefetchIndex?.finish(),
       ]);
     } finally {
       await settled();

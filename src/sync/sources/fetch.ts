@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { installSkills, type SkillSource } from "skills";
+import { installSkills, resolveSource, type SkillSource } from "skills";
 import { withSkillsFetch } from "../skills-fetch.ts";
 import type { Places } from "fleethosts/places";
 import {
@@ -25,7 +25,7 @@ import {
   sameValue,
   zipEntries,
 } from "../../io/index.ts";
-import type { VendoredSource } from "../plan.ts";
+import type { IndexSource, VendoredSource } from "../plan.ts";
 import { teamUrlProblem } from "../teamurl.ts";
 import type { IndexArchive, PendingUpdate, SourceState } from "../state.ts";
 import {
@@ -33,6 +33,7 @@ import {
   type SourceContext,
   result,
   neverFetched,
+  SKILLS_OPTIONS,
   type Found,
   plainNames,
   select,
@@ -43,7 +44,7 @@ import {
   unfetchedSubmodules,
   withBase,
 } from "./discover.ts";
-import { gitDiscovery } from "./git.ts";
+import { gitDiscovery, noSkills } from "./git.ts";
 import {
   storePaths,
   openVendored,
@@ -68,21 +69,28 @@ import { vendoredFiles } from "./items.ts";
 
 // Fetching a vendored source and staging what it brings.
 
-export async function syncVendored(
-  source: VendoredSource,
+/**
+ * Starts one read of an index source's site, which brings all its skills into memory. `received` is
+ * told the size of what arrives.
+ */
+export function readIndex(
+  places: Places,
+  storeDir: string,
+  source: IndexSource,
   state: SourceState,
-  ctx: SourceContext,
-): Promise<SourceResult> {
-  if (source.kind !== "index") return fetchVendored(source, state, ctx);
+  signal: AbortSignal | undefined,
+  received?: (bytes: number) => void,
+) {
   // `skills` downloads and unpacks an index's archives itself, with no limit on either.
+  /** Downloads that were stopped, as `<url>: <why>`. */
   const refused: string[] = [];
+  /** Skills whose archive did not match its digest, with the digest received. */
   const mismatched = new Map<string, string>();
-  const budget = indexBudget(source, state, ctx);
+  const budget = indexBudget(places, storeDir, source, state, received);
   const network = source.via === undefined ? globalThis.fetch : guardedFetch(teamUrlProblem);
-  const capped = createCappedFetch(ctx.places, refused, budget, network);
+  const capped = createCappedFetch(places, refused, budget, network);
   const checked = digestFetch(capped, mismatched, refused);
-  const signal = ctx.signal;
-  const out = await withSkillsFetch(
+  const handle = withSkillsFetch(
     (input, init) => {
       const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       return checked(input, {
@@ -93,9 +101,41 @@ export async function syncVendored(
             : (signal ?? requestSignal),
       });
     },
-    () => fetchVendored(source, state, ctx, mismatched, refused, budget),
+    () => resolveSource(source.index, { config: SKILLS_OPTIONS, signal }),
+  ).catch((error: unknown) => {
+    // `skills` fails when an index gives it no skill, as when all are unchanged.
+    if (budget.unchanged.size === 0) throw error;
+    return noSkills(source.index);
+  });
+  return { refused, mismatched, budget, handle };
+}
+
+export type IndexRead = ReturnType<typeof readIndex>;
+
+/** Drops the skills of a read no turn uses. */
+export const discard = (read: IndexRead) =>
+  read.handle.then(
+    (handle) => handle.dispose(),
+    () => {},
   );
-  out.warnings.push(...refused.map((why) => `${source.id}: refused ${why}`));
+
+/** Opens the read made before this turn, or a new one when there is none or its skips are stale. */
+async function openIndex(source: IndexSource, state: SourceState, ctx: SourceContext) {
+  const ahead = await ctx.indexAhead?.(source);
+  // This turn may have found an edit or lost a copy since, so an archive skipped then is needed.
+  if (ahead?.budget.stillUnchanged(state)) return ahead;
+  if (ahead) await discard(ahead);
+  return readIndex(ctx.places, ctx.storeDir, source, state, ctx.signal);
+}
+
+export async function syncVendored(
+  source: VendoredSource,
+  state: SourceState,
+  ctx: SourceContext,
+): Promise<SourceResult> {
+  const site: { read?: IndexRead } = {};
+  const out = await fetchVendored(source, state, ctx, site);
+  out.warnings.push(...(site.read?.refused ?? []).map((why) => `${source.id}: refused ${why}`));
   return out;
 }
 
@@ -114,16 +154,20 @@ type IndexEntries = { name: string; at: string; digest?: string }[];
  * name goes into `unchanged`.
  */
 function indexBudget(
-  source: VendoredSource,
-  state: SourceState,
-  ctx: SourceContext,
+  places: Places,
+  storeDir: string,
+  source: IndexSource,
+  known: SourceState,
+  received?: (bytes: number) => void,
 ): FetchBudget & {
   skipped: Map<string, string>;
-  unchanged: Set<string>;
+  unchanged: Map<string, string>;
+  /** Whether every archive in `unchanged` is still the one its skill was installed from. */
+  stillUnchanged(state: SourceState): boolean;
   archiveOf(name: string): IndexArchive | undefined;
-  listed?: IndexEntries;
+  listed(state: SourceState): IndexEntries | undefined;
 } {
-  const unchanged = new Set<string>();
+  const unchanged = new Map<string, string>();
   const requested = new Set<string>();
   const measured = new Map<string, IndexArchive>();
   /** Whether each archive's URL and each index's names tell one skill from another. */
@@ -160,20 +204,24 @@ function indexBudget(
   };
   const depthOf = (path: string) => path.split("/").length;
   const tooDeep = (path: string) => depthOf(path) > SKILL_LIMITS.depth;
-  const isUnchanged = (url: string, { name, digest }: Download) => {
-    if (!distinct || digest === undefined) return false;
-    if (source.via !== undefined && teamUrlProblem(url)) return false;
+  /** The archive of `digest` the skill `name` was installed from, or left out with. */
+  const archiveIn = (state: SourceState, name: string, digest: string) => {
     const chosen = select(source, [{ name }], []).length > 0;
-    const known = chosen ? state.skills[name]?.archive : state.leftOut?.[name];
+    const archive = chosen ? state.skills[name]?.archive : state.leftOut?.[name];
     if (
-      known?.digest !== digest ||
-      known.files > SKILL_LIMITS.files ||
-      known.depth > SKILL_LIMITS.depth ||
+      archive?.digest !== digest ||
       (chosen &&
-        (Object.hasOwn(state.pending, name) || !existsSync(storePaths(ctx.storeDir, name).live)))
+        (Object.hasOwn(state.pending, name) || !existsSync(storePaths(storeDir, name).live)))
     )
+      return undefined;
+    return archive;
+  };
+  const isUnchanged = (url: string, name: string, digest: string) => {
+    if (!distinct || (source.via !== undefined && teamUrlProblem(url))) return false;
+    const archive = archiveIn(known, name, digest);
+    if (!archive || archive.files > SKILL_LIMITS.files || archive.depth > SKILL_LIMITS.depth)
       return false;
-    return count(name, known.files, known.bytes) === undefined;
+    return count(name, archive.files, archive.bytes) === undefined;
   };
   const learn = (url: string, body: Uint8Array) => {
     let index: unknown;
@@ -221,7 +269,10 @@ function indexBudget(
     skipped,
     unchanged,
     archiveOf: (name) => (distinct ? measured.get(name) : undefined),
-    get listed() {
+    stillUnchanged: (state) =>
+      [...unchanged].every(([name, digest]) => archiveIn(state, name, digest) !== undefined),
+    received,
+    listed(state) {
       const snapshots = [...attempted];
       const current = snapshots.pop();
       if (!current || !snapshots.length) return current;
@@ -255,11 +306,13 @@ function indexBudget(
       attempted.add(download.entries);
       const why = skipped.get(download.name);
       if (why !== undefined) return `was refused: ${why}`;
-      if (!isUnchanged(url, download)) return undefined;
-      unchanged.add(download.name);
+      const { name, digest } = download;
+      if (digest === undefined || !isUnchanged(url, name, digest)) return undefined;
+      unchanged.set(name, digest);
       return "is unchanged";
     },
     after(url, body, unpacked) {
+      if (unpacked) received?.(unpacked.byteLength);
       if (INDEX_FILE.test(urlPath(url))) {
         learn(url, body);
         return undefined;
@@ -277,7 +330,7 @@ function indexBudget(
       let size = 0;
       let depth = 0;
       try {
-        for (const entry of archiveFiles(ctx.places, url, body, unpacked)) {
+        for (const entry of archiveFiles(places, url, body, unpacked)) {
           const path = entry.name.replace(/^\.\//, "");
           if (tooDeep(path))
             return skip(
@@ -441,8 +494,8 @@ function foundSkills(
       path: withBase(opened.glob, skill.path),
     }));
   if (budget && budget.unchanged.size > 0) {
-    const names = new Set([...budget.unchanged, ...found.map(({ name }) => name)]);
-    const listed = budget.listed?.filter(({ name }) => names.has(name)) ?? [];
+    const names = new Set([...budget.unchanged.keys(), ...found.map(({ name }) => name)]);
+    const listed = budget.listed(state)?.filter(({ name }) => names.has(name)) ?? [];
     found.splice(0, found.length, ...listed.map(({ name }) => ({ name })));
   }
   const linked = opened.root ? linkedFolders(source, opened.root, found, out.warnings) : [];
@@ -627,13 +680,9 @@ async function fetchVendored(
   source: VendoredSource,
   state: SourceState,
   ctx: SourceContext,
-  /** Index skills whose archive did not match its digest, with the digest received. */
-  mismatched: ReadonlyMap<string, string> = new Map(),
-  /** Index downloads that were stopped, as `<url>: <why>`. */
-  refused: readonly string[] = [],
-  budget?: ReturnType<typeof indexBudget>,
+  /** Holds the read of an index source, once there is one. */
+  site: { read?: IndexRead },
 ): Promise<SourceResult> {
-  const skipped = budget?.skipped ?? new Map<string, string>();
   const out = result(source, "unchanged");
   out.from = state.commit ?? state.version;
   // A name recorded before names were checked cannot be touched safely, so it is forgotten.
@@ -664,15 +713,20 @@ async function fetchVendored(
   }
   let opened: Opened;
   try {
-    opened = await openVendored(source, state, ctx, out.warnings, budget?.unchanged);
+    opened = await openVendored(source, state, ctx, out.warnings, async (index) => {
+      site.read = await openIndex(index, state, ctx);
+      return site.read.handle;
+    });
   } catch (error) {
     ctx.signal?.throwIfAborted();
     out.status = "error";
     // Every archive was refused, for its digest or the copy limits, which leaves `skills` with
     // nothing to read, and it says only that a download failed.
     const refusals = [
-      ...[...mismatched].map(([name, digest]) => mismatchText(name, digest)),
-      ...[...skipped].map(([name, why]) => `skipped the skill "${name}": ${why}`),
+      ...[...(site.read?.mismatched ?? [])].map(([name, digest]) => mismatchText(name, digest)),
+      ...[...(site.read?.budget.skipped ?? [])].map(
+        ([name, why]) => `skipped the skill "${name}": ${why}`,
+      ),
     ];
     out.error = refusals.length > 0 ? refusals.join("; ") : errorMessage(error);
     out.skills = keptSkills(state, ctx.storeDir);
@@ -683,6 +737,8 @@ async function fetchVendored(
       );
     return out;
   }
+  const { read } = site;
+  const budget = read?.budget;
   let staging: string | undefined;
   const run: FetchRun = {
     heldBack: new Set(),
@@ -692,7 +748,7 @@ async function fetchVendored(
   try {
     ctx.signal?.throwIfAborted();
     const { chosen, linked } = foundSkills(source, state, ctx, opened, out, budget);
-    holdMismatched(source, state, ctx, out, run, mismatched);
+    if (read) holdMismatched(source, state, ctx, out, run, read.mismatched);
     if (nothingNew(source, state, ctx, opened, chosen)) {
       out.skills = chosen.map((skill) => ({
         name: skill.name,
@@ -716,14 +772,14 @@ async function fetchVendored(
       mkdirSync(staging, { recursive: true });
     }
     await stageSkills(source, state, ctx, out, run, opened, staging, chosen, linked, settled);
-    if (source.kind === "index")
+    if (read)
       heldBackFromIndex(source, state, ctx, out, {
-        listed: budget?.listed,
+        listed: read.budget.listed(state),
         staged: run.staged,
         settled,
-        mismatched,
-        refused,
-        skipped,
+        mismatched: read.mismatched,
+        refused: read.refused,
+        skipped: read.budget.skipped,
         installFailures: run.installFailures,
         heldBack: run.heldBack,
       });

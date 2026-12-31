@@ -23,6 +23,7 @@ import {
   failedResult,
   prefetchClones,
   prefetchGitSources,
+  prefetchIndexSources,
   prefetchNpmSources,
   type SourceResult,
   syncSource,
@@ -76,6 +77,7 @@ export interface Session {
   prefetch?: ReturnType<typeof prefetchGitSources>;
   prefetchNpm?: ReturnType<typeof prefetchNpmSources>;
   prefetchClone?: ReturnType<typeof prefetchClones>;
+  prefetchIndex?: ReturnType<typeof prefetchIndexSources>;
 }
 
 /** The state of one sync run, which its phases read and fill in. */
@@ -176,6 +178,7 @@ async function fetchSource(
     fetchGit: prefetch.fetch,
     fetchNpm: prefetchNpm.fetch,
     cloneAhead: run.prefetchClone?.take,
+    indexAhead: run.prefetchIndex?.take,
     storeDir: placePaths(run.places).store(source.id),
     now: run.startedAt,
     fileLinks: run.state.links,
@@ -216,6 +219,14 @@ export async function syncSources(run: Run) {
       () => prefetch.drain(),
       (source) => fetchedNow(run, source) && recoveryError(run, source) === undefined,
     );
+  run.prefetchIndex = prefetchIndexSources(
+    run.places,
+    run.loaded.sources
+      .filter((source) => source.kind === "index")
+      .filter((source) => fetchedNow(run, source) && recoveryError(run, source) === undefined),
+    run.state,
+    run.signal,
+  );
   // Edits adopted from file copies and the host's notes are in the state before any source is.
   if (!run.dryRun) run.stateFile.checkpoint();
   for (const source of run.loaded.sources) {

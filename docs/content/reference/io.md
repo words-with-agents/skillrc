@@ -159,6 +159,7 @@ function createCappedFetch(
 interface FetchBudget {
   before(url: string): string | undefined;
   after(url: string, body: Uint8Array, unpacked: Buffer | undefined): string | undefined;
+  received?(bytes: number): void;
 }
 function guardedFetch(problem: (url: string) => string | undefined, base?: typeof fetch): typeof fetch;
 function readTarFiles(places: Places, archive: Uint8Array): Map<string, { bytes: Uint8Array; execute: number }>;
