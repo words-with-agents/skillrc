@@ -128,7 +128,7 @@ export function pathTree(text: string, path: readonly string[]): Node {
   const member = ([name, ...rest]: readonly string[]): Node => {
     const offset = at;
     skipString();
-    const value: string = JSON.parse(text.slice(offset, at));
+    const value: unknown = JSON.parse(text.slice(offset, at));
     const key: Node = { type: "string", offset, length: at - offset, value };
     skipSpace();
     at++;
