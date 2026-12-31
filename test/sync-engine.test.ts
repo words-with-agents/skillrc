@@ -3085,6 +3085,17 @@ describe("a fork's downloads", () => {
     expect(held(base)).toEqual(NOTE);
   });
 
+  it("keeps unchanged fork files when a directory replaces the manifest", async () => {
+    const { commit, current, personal, work } = forked();
+    git(work, "rm", "--quiet", "skills/note/SKILL.md");
+    commit({ "skills/note/SKILL.md/guide.md": "guide\n" });
+    await sync(places, host(current), { offline: true });
+
+    await mergeSkill(places, current(), "note", { editForks: recorder().editForks });
+    expect(readFileSync(join(personal, "skills/note/more.md"), "utf8")).toBe("more\n");
+    expect(readFileSync(join(personal, "skills/note/SKILL.md/guide.md"), "utf8")).toBe("guide\n");
+  });
+
   it("asks for nothing more when its folder is gone, and does not take a file for one", async () => {
     const { commit, held, run, work } = forked();
     git(work, "rm", "--quiet", "-r", "skills/note");

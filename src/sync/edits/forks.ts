@@ -12,6 +12,7 @@ import {
   gitUrl,
   hashDir,
   isCommitRef,
+  lstat,
   repoKey,
   sha256,
   UserError,
@@ -55,7 +56,7 @@ function forkFolder(places: Places, clone: CachedClone, path: string): string {
 
 /** A partial checkout is sure to have every file of a folder only when that folder has a SKILL.md. */
 const mayLackFiles = (clone: CachedClone, path: string) =>
-  clone.skillsOnly === true && !existsSync(join(clone.dir, path, "SKILL.md"));
+  clone.skillsOnly === true && !lstat(join(clone.dir, path, "SKILL.md"))?.isFile();
 
 /** The fork's folder at `ref`, downloading only the repository's skills when that is enough. */
 export async function forkUpstream(
