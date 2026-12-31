@@ -313,9 +313,9 @@ export function cachedNpm(
  */
 async function readManifest(response: Response, name: string, want: string) {
   const { status } = response;
-  // The packument would be refused too, or keep the caller waiting on a server in trouble.
-  if (status === 401 || status === 403 || status === 429 || status >= 500)
-    throw new Error(`npm ${name}: registry answered ${status}`);
+  // The packument would keep the caller waiting on a server in trouble. A 401 or 403 can be about
+  // this path alone, from a proxy that allows only the ones npm requests.
+  if (status === 429 || status >= 500) throw new Error(`npm ${name}: registry answered ${status}`);
   if (!response.ok) {
     await response.body?.cancel();
     return undefined;

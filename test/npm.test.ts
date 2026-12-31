@@ -154,6 +154,8 @@ it.each<[string, () => Response]>([
   ["405", () => new Response(null, { status: 405 })],
   ["406", () => new Response(null, { status: 406 })],
   ["400", () => new Response("no", { status: 400 })],
+  ["401", () => new Response("no", { status: 401 })],
+  ["403", () => new Response("no", { status: 403 })],
   [
     "a redirect to another registry",
     () => new Response(null, { status: 302, headers: { location: "https://registry.npmjs.org/" } }),
@@ -203,7 +205,7 @@ it.each(["^2", "~1.0", "1", "1.x", "x", "vx", "vx.x", "v1", "*", "a/b", ".."])(
   },
 );
 
-it.each([401, 403, 429, 500, 503])("asks once when the registry answers %i", async (status) => {
+it.each([429, 500, 503])("asks once when the registry answers %i", async (status) => {
   const server = answering({
     "/pkg/latest": () => new Response("no", { status }),
     "/pkg": packument,
@@ -212,6 +214,15 @@ it.each([401, 403, 429, 500, 503])("asks once when the registry answers %i", asy
     `npm pkg: registry answered ${status}`,
   );
   expect(server.paths()).toEqual(["/pkg/latest"]);
+});
+
+it.each([401, 403])("reports a %i that covers the whole package", async (status) => {
+  const refuse = () => new Response("no", { status });
+  const server = answering({ "/pkg/latest": refuse, "/pkg": refuse });
+  await expect(resolveNpm("pkg", base, "cache", server)).rejects.toThrow(
+    `npm pkg: registry answered ${status}`,
+  );
+  expect(server.paths()).toEqual(["/pkg/latest", "/pkg"]);
 });
 
 it("asks once when the connection drops, before or during the answer", async () => {
