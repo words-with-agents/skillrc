@@ -55,7 +55,7 @@ function fixture() {
       kind: "clone", id: "vendor", git: url, path: ${JSON.stringify(join(root, "working"))}, update: "auto", origin: file,
       adopt: false, followLinks: false,
     }] : [];
-    const plan = { root: { file, agents: [], sources, forks: {}, hooks: [] }, sources, warnings: [] };
+    const plan = { root: { file, agents: [], sources, forks: JSON.parse(process.env.FORKS ?? "{}"), hooks: [] }, sources, warnings: [] };
     const report = await sync(places, {
       async load() {
         if (mode === "cache") await fetchClone(places, url, undefined, ${JSON.stringify(cache)});
@@ -139,6 +139,46 @@ describe.skipIf(process.platform !== "linux")("foreground Git", () => {
     };
     update(test.head);
     update(test.commit());
+  });
+
+  it("lets one fork's repository at a time ask for a password", () => {
+    const test = fixture();
+    const transport = join(test.root, "ssh");
+    const log = join(test.root, "asked");
+    const asking = join(test.root, "asking");
+    writeFileSync(
+      transport,
+      `#!/bin/sh
+(: </dev/tty) || exit 1
+mkdir '${asking}' && echo alone >> '${log}' || echo together >> '${log}'
+sleep 0.2
+git-upload-pack '${test.vendor}'
+rmdir '${asking}'
+`,
+      { mode: 0o755 },
+    );
+    test.git(test.vendor, "config", "uploadpack.allowAnySHA1InWant", "true");
+    test.commit();
+    const forks = Object.fromEntries(
+      ["one", "two", "three"].map((name) => [
+        name,
+        {
+          from: `ssh://git@example.test/${name}`,
+          path: "skills/tool",
+          base: test.head,
+          upstream: "git",
+        },
+      ]),
+    );
+    const child = test.run("forks", "", {
+      FORKS: JSON.stringify(forks),
+      GIT_SSH_COMMAND: transport,
+      GIT_SSH_VARIANT: "simple",
+    });
+    expect(child.status, child.stdout + child.stderr).toBe(0);
+    expect(readFileSync(log, "utf8")).toBe("alone\n".repeat(6));
+    const saved = JSON.parse(readFileSync(join(test.state, "state.json"), "utf8"));
+    expect(Object.keys(saved.forks)).toEqual(Object.keys(forks));
   });
 
   it("stops a working-clone fetch helper before unlocking even without ps", () => {

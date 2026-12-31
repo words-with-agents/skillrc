@@ -17,7 +17,7 @@ import { cloneBeside, fetchUpstream, foldedPath, upstreamOf } from "./clone.ts";
 const TOGETHER = 4;
 
 /** A failure after this long is a remote that stopped answering, not one that wanted a prompt. */
-const PROMPT_MS = 30_000;
+export const PROMPT_MS = 30_000;
 
 /** What was done for a working clone before its turn. */
 export interface CloneAhead {
@@ -140,7 +140,7 @@ export function prefetchClones(
       ahead.set(source, promise);
       return () => work(source, folders).then(resolve, () => resolve(undefined));
     });
-    return { run: Promise.all(Array.from({ length: TOGETHER }, () => drain(queue))) };
+    return { run: runTogether(queue) };
   });
 
   return {
@@ -167,6 +167,10 @@ export function prefetchClones(
   };
 }
 
-async function drain(queue: (() => Promise<void>)[]) {
-  for (let job = queue.shift(); job; job = queue.shift()) await job();
+/** Runs jobs in order, up to four at a time. */
+export async function runTogether(queue: (() => Promise<void>)[]) {
+  const drain = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) await job();
+  };
+  await Promise.all(Array.from({ length: TOGETHER }, drain));
 }

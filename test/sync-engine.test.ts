@@ -2950,7 +2950,7 @@ describe("standalone forks of one repository", () => {
 
   // The transport is a shell script.
   it.skipIf(process.platform === "win32")(
-    "tries again for the next fork after a failed fetch, and stops when the sync does",
+    "recovers from a dropped connection, and stops when the sync does",
     async () => {
       const vendor = upstream("vendor", skills("one"));
       const base = vendor.head();
@@ -2974,17 +2974,14 @@ exec git-upload-pack '${vendor.url}'
       vendor.commit(skills("two"));
 
       write(drop, "");
-      const dropped = await run();
-      expect(dropped).toMatchObject({ fetches: 2, updated: ["b", "c"] });
-      expect(dropped.warnings).toEqual([expect.stringContaining("whether a changed upstream")]);
-      expect(await run()).toEqual({ fetches: 1, updated: ["a"], warnings: [] });
+      expect(await run()).toEqual({ fetches: 2, updated: names, warnings: [] });
 
       const before = loadState(places).forks;
       vendor.commit(skills("three"));
       write(hang, "");
       vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "5000");
       await expect(run()).rejects.toThrow();
-      expect(fetches(join(root, "trace-2"))).toBe(1);
+      expect(fetches(join(root, "trace-1"))).toBe(1);
       expect(loadState(places).forks).toEqual(before);
 
       rmSync(hang);
@@ -2992,6 +2989,128 @@ exec git-upload-pack '${vendor.url}'
       expect(await run()).toEqual({ fetches: 1, updated: ["a", "b", "c"], warnings: [] });
     },
   );
+});
+
+// The transport is a shell script.
+describe.skipIf(process.platform === "win32")("forks of several repositories", () => {
+  const repositories = ["a", "b", "c", "d", "e", "f"];
+  const names = [...repositories, ...repositories.map((name) => `${name}2`)];
+
+  /** Two forks of each repository, over a transport that runs `script` with the repository in `$repo`. */
+  function forked(script: string) {
+    const personal = join(root, "personal");
+    const forks: NonNullable<Plan["root"]["forks"]> = {};
+    const vendors = Object.fromEntries(
+      repositories.map((repo) => {
+        const files = [repo, `${repo}2`].map((name) => [`skills/${name}/SKILL.md`, skillMd(name)]);
+        const vendor = upstream(repo, Object.fromEntries(files));
+        git(vendor.url, "config", "uploadpack.allowAnySHA1InWant", "true");
+        return [repo, vendor];
+      }),
+    );
+    for (const name of names) {
+      write(join(personal, "skills", name, "SKILL.md"), skillMd(name));
+      const repo = name[0]!;
+      const from = `ssh://git@example.test/${repo}`;
+      const base = vendors[repo]!.head();
+      forks[name] = { from, path: `skills/${name}`, base, upstream: "git" };
+    }
+    const update = (body: string) => {
+      for (const repo of repositories)
+        vendors[repo]!.commit({
+          [`skills/${repo}/SKILL.md`]: skillMd(repo, body),
+          [`skills/${repo}2/SKILL.md`]: skillMd(`${repo}2`, body),
+        });
+    };
+    const urls = repositories.map((repo) => `${repo}) url='${vendors[repo]!.url}';;`).join("\n");
+    const transport = join(root, "transport");
+    writeFileSync(
+      transport,
+      `#!/bin/sh\nfor last; do :; done\nrepo=\${last%\\'}; repo=\${repo##*/}\ncase $repo in\n${urls}\nesac\n${script}\nexec git-upload-pack "$url"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("GIT_SSH_COMMAND", transport);
+    vi.stubEnv("GIT_SSH_VARIANT", "simple");
+    const engine = host(() => plan([local("personal", personal, true)], { forks }));
+    return { forks, update, run: () => sync(places, engine) };
+  }
+
+  it("checks up to four at once and reports in the plan's order", async () => {
+    const log = join(root, "log");
+    // The first repository answers last.
+    const { update, run } = forked(
+      `echo "start $repo" >> '${log}'\ntrap 'echo "end $repo" >> '"'${log}'" EXIT\nif [ $repo = a ]; then sleep 1; else sleep 0.3; fi\ngit-upload-pack "$url"\nexit`,
+    );
+    update("two");
+    const report = await run();
+    expect(report.warnings).toEqual([]);
+    expect(report.pending.map(({ skill }) => skill)).toEqual(names);
+    expect(Object.keys(loadState(places).forks!)).toEqual(names);
+    const live: string[] = [];
+    let most = 0;
+    for (const line of readFileSync(log, "utf8").trim().split("\n")) {
+      const [event, repo] = line.split(" ") as [string, string];
+      if (event === "start") {
+        expect(live).not.toContain(repo);
+        live.push(repo);
+      } else live.splice(live.indexOf(repo), 1);
+      most = Math.max(most, live.length);
+    }
+    expect(most).toBe(4);
+  });
+
+  it("looks up a missing abbreviated base once for both forks", async () => {
+    const log = join(root, "log");
+    const { forks, run } = forked(`if [ "$repo" = a ]; then echo a >> '${log}'; fi`);
+    for (const name of ["a", "a2"]) forks[name] = { ...forks[name]!, base: "deadbeefdead" };
+    expect((await run()).warnings).toHaveLength(2);
+    // Git asks for HEAD, then the short ref, then the history to resolve it.
+    expect(readFileSync(log, "utf8")).toBe("a\n".repeat(3));
+  });
+
+  it.each([
+    ["tries a repository that refuses once more", "", 2],
+    ["asks a slow failing repository once", "sleep 1.5; ", 1],
+  ])("%s, and keeps what was found before", async (_, wait, asked) => {
+    const log = join(root, "log");
+    const down = join(root, "down");
+    const { update, run } = forked(
+      `if [ -e '${down}' ] && [ $repo = b ]; then echo "$repo" >> '${log}'; ${wait}exit 1; fi`,
+    );
+    update("two");
+    await run();
+    const before = loadState(places).forks!;
+
+    update("three");
+    write(down, "");
+    const failed = await run();
+    expect(readFileSync(log, "utf8")).toBe("b\n".repeat(hasControllingTerminal() ? 2 : asked));
+    expect(failed.warnings).toEqual(
+      ["b", "b2"].map((name) => expect.stringContaining(`whether ${name} changed upstream`)),
+    );
+    expect(failed.pending.map(({ skill }) => skill)).toEqual(
+      names.filter((name) => !name.startsWith("b")),
+    );
+    const after = loadState(places).forks!;
+    expect([after.b, after.b2]).toEqual([before.b, before.b2]);
+
+    rmSync(down);
+    expect((await run()).pending.map(({ skill }) => skill)).toEqual(["b", "b2"]);
+  });
+
+  it("stops every fetch when the sync does", async () => {
+    const pids = join(root, "pids");
+    const { run } = forked(`echo $$ >> '${pids}'\nexec sleep 60`);
+    vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "3000");
+    await expect(run()).rejects.toThrow("the sync was stopped");
+    const started = readFileSync(pids, "utf8").trim().split("\n").map(Number);
+    expect(started).toHaveLength(4);
+    await vi.waitFor(() => {
+      for (const pid of started) expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+    });
+    const cache = join(places.state, "cache", "forks");
+    expect(readdirSync(cache)).toEqual([]);
+  });
 });
 
 describe("a repository named by the root and a team manifest", () => {
