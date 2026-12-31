@@ -18,11 +18,12 @@ import fs, {
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import { hasControllingTerminal } from "fleethosts/exec";
 import { create } from "tar";
 import {
+  cloneKey,
   copiedFiles,
   hashValue,
   linkTargetDir,
@@ -32,6 +33,7 @@ import {
 } from "skillrc/io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
+  diffSkill,
   type ForkChange,
   forkSkill,
   type GitSource,
@@ -2986,6 +2988,178 @@ describe("a git source's downloads", () => {
     const removed = await sync(places, engine);
     expect(removed.pending).toMatchObject([{ skill: "note", files: ["SKILL.md"] }]);
   });
+});
+
+describe("a fork's downloads", () => {
+  const FILES = {
+    "README.md": "readme\n",
+    "docs/guide.md": "guide\n",
+    "skills/note/SKILL.md": skillMd("note"),
+    "skills/note/more.md": "more\n",
+    "skills/other/SKILL.md": skillMd("other"),
+    "src/index.ts": "code\n",
+    "src/one.ts": "one\n",
+  };
+  const NOTE = ["skills/note/SKILL.md", "skills/note/more.md", "skills/other/SKILL.md"];
+
+  /** Forks of a remote that can leave files out, made at its first commit, and what reads them. */
+  function forked(names = ["note"], from?: string) {
+    const team = upstream("team", FILES);
+    git(team.url, "config", "uploadpack.allowFilter", "true");
+    git(team.url, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const work = join(root, "upstream", "team");
+    const url = from ?? team.url;
+    const base = team.head();
+    const personal = join(root, "personal");
+    for (const name of names) {
+      write(join(personal, "skills", name, "SKILL.md"), skillMd(name));
+      if (name === "note") write(join(personal, "skills/note/more.md"), "more\n");
+    }
+    const forks = Object.fromEntries(
+      names.map((name) => [
+        name,
+        { from: url, path: `skills/${name}`, base, upstream: "git" as const },
+      ]),
+    );
+    const current = () => plan([local("personal", personal, true)], { forks });
+    let runs = 0;
+    /** What `read` returns, and how many times git asked the remote for something meanwhile. */
+    const count = async <T>(read: () => Promise<T>) => {
+      const trace = join(root, `fork-requests-${runs++}`);
+      write(trace, "");
+      vi.stubEnv("GIT_TRACE2_EVENT", trace);
+      const result = await read().finally(() => vi.stubEnv("GIT_TRACE2_EVENT", undefined));
+      const requests = readFileSync(trace, "utf8")
+        .split("\n")
+        .filter((line) => line.includes('"event":"start"') && line.includes('"fetch"')).length;
+      return { requests, result };
+    };
+    const run = async (options?: Parameters<typeof sync>[2]) => {
+      const { requests, result } = await count(() => sync(places, host(current), options));
+      return {
+        requests,
+        changed: Object.fromEntries(result.pending.map(({ skill, files }) => [skill, files])),
+        warnings: result.warnings.filter((warning) => warning.includes("changed upstream")),
+      };
+    };
+    /** The files of the checkout of `ref` that comparing forks keeps. */
+    const held = (ref?: string) => {
+      const dir = join(places.state, "cache", "forks", cloneKey(url, ref));
+      return readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => !entry.isDirectory())
+        .map((entry) => relative(dir, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+        .sort();
+    };
+    const commit = (changes: Record<string, string>) => team.commit(changes);
+    return { url: team.url, commit, work, base, personal, current, count, run, held };
+  }
+
+  it("brings only the repository's skills to compare and merge it", async () => {
+    const { base, commit, count, current, held, personal, run } = forked();
+    commit({ "skills/note/more.md": "changed\n", "src/one.ts": "changed\n" });
+    // The upstream commit and the base, each with its files in a second request.
+    expect(await run()).toEqual({ requests: 4, changed: { note: ["more.md"] }, warnings: [] });
+    expect(held()).toEqual(NOTE);
+    expect(held(base)).toEqual(NOTE);
+    expect(await run()).toMatchObject({ requests: 1, changed: {} });
+
+    const diff = await count(() => diffSkill(places, current(), "note"));
+    expect(diff.requests).toBe(1);
+    expect(diff.result).toContain("-changed");
+    const merged = await count(() =>
+      mergeSkill(places, current(), "note", { editForks: recorder().editForks }),
+    );
+    expect(merged).toMatchObject({ requests: 1, result: { merged: ["more.md"], conflicts: [] } });
+    expect(readFileSync(join(personal, "skills/note/more.md"), "utf8")).toBe("changed\n");
+  });
+
+  it("brings every file when its folder is left without a SKILL.md, whichever fork comes first", async () => {
+    const { base, commit, held, run, work } = forked(["other", "note"]);
+    git(work, "rm", "--quiet", "skills/note/SKILL.md");
+    commit({ "skills/other/SKILL.md": skillMd("other", "two") });
+    expect(await run()).toMatchObject({
+      changed: { note: ["SKILL.md"], other: ["SKILL.md"] },
+      warnings: [],
+    });
+    expect(held()).toEqual(Object.keys(FILES).filter((file) => file !== "skills/note/SKILL.md"));
+    expect(held(base)).toEqual(NOTE);
+  });
+
+  it("asks for nothing more when its folder is gone, and does not take a file for one", async () => {
+    const { commit, held, run, work } = forked();
+    git(work, "rm", "--quiet", "-r", "skills/note");
+    commit({ "README.md": "changed\n" });
+    expect(await run()).toMatchObject({
+      requests: 4,
+      changed: { note: ["SKILL.md", "more.md"] },
+      warnings: [],
+    });
+    expect(held()).toEqual(["skills/other/SKILL.md"]);
+    commit({ "README.md": "again\n" });
+    expect(await run()).toMatchObject({ requests: 1, changed: {}, warnings: [] });
+
+    commit({ "skills/note": "a file\n" });
+    expect(await run()).toMatchObject({
+      changed: {},
+      warnings: [expect.stringContaining("whether note changed upstream")],
+    });
+  });
+
+  // Windows needs a permission to make links, and the transport is a shell script.
+  it.skipIf(process.platform === "win32")(
+    "follows a link in its folder, and refuses one that leads out of the repository",
+    async () => {
+      const { commit, count, current, held, run, work } = forked();
+      symlinkSync("../../docs/guide.md", join(work, "skills/note/guide.md"));
+      commit({});
+      expect(await run()).toMatchObject({ changed: { note: ["guide.md"] }, warnings: [] });
+      expect(held()).toEqual([...Object.keys(FILES), "skills/note/guide.md"].sort());
+
+      git(work, "rm", "--quiet", "-r", "skills/note");
+      symlinkSync(join(root, "personal/skills/note"), join(work, "skills/note"));
+      commit({});
+      const { result } = await count(() =>
+        diffSkill(places, current(), "note").catch((error: Error) => error.message),
+      );
+      expect(result).toContain("leads out of");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "leaves the fork as it was when the connection drops between two requests",
+    async () => {
+      const { commit, current, personal, url } = forked(["note"], "ssh://git@example.test/team");
+      commit({ "skills/note/more.md": "changed\n" });
+      const calls = join(root, "calls");
+      const transport = join(root, "transport");
+      writeFileSync(
+        transport,
+        `#!/bin/sh
+echo call >> '${calls}'
+if [ "$(wc -l < '${calls}')" -eq "$FAIL_AT" ]; then exit 1; fi
+exec git-upload-pack '${url}'
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("GIT_SSH_COMMAND", transport);
+      vi.stubEnv("GIT_SSH_VARIANT", "simple");
+      await sync(places, host(current), { offline: true });
+      const { calls: edits, editForks } = recorder();
+      const merge = () => mergeSkill(places, current(), "note", { editForks });
+      const text = () => readFileSync(join(personal, "skills/note/more.md"), "utf8");
+      // The files of the upstream commit, then those of the base.
+      for (const call of ["2", "4"]) {
+        write(calls, "");
+        vi.stubEnv("FAIL_AT", call);
+        await expect(merge()).rejects.toThrow("Could not read from remote");
+        expect(text()).toBe("more\n");
+      }
+      expect(edits).not.toContain("save");
+      vi.stubEnv("FAIL_AT", "0");
+      expect(await merge()).toMatchObject({ merged: ["more.md"], conflicts: [] });
+      expect(text()).toBe("changed\n");
+    },
+  );
 });
 
 describe("a sync while an update is held", () => {
