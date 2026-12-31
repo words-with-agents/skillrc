@@ -75,7 +75,7 @@ const report = await sync(places, host);
 
 ## What a dry run does instead
 
-A dry run takes no lock (no `LockHeldError`) and writes only to a scratch cache (`<tmp>/<program>-dry-*`). It skips `host.notes`, `host.beforeReport`, plan hooks, `last-run.json` and state writes. Online dry runs pass `cacheRoot` to `host.load`; offline dry runs pass none and read the real cache. Unmodeled effects appear in `report.previewLimitations`.
+A dry run takes no lock and writes only to a scratch cache (`<tmp>/<program>-dry-*`). Online, it copies what the real cache holds of a git or npm source there and downloads the rest. It skips `host.notes`, `host.beforeReport`, plan hooks, `last-run.json` and state writes. Offline, it reads the real cache. Unmodeled effects appear in `report.previewLimitations`.
 
 ## The state folder and recovery
 

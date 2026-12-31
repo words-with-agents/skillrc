@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { isDiagnostic, type SkillSource } from "skills";
 import { git, GitError, hasControllingTerminal } from "fleethosts/exec";
-import type { Places } from "fleethosts/places";
+import { type Places, placePaths } from "fleethosts/places";
 import {
   type CachedClone,
   cloneKey,
@@ -187,6 +187,8 @@ export const fetchGitSource = (
   fetchClone(places, gitUrl(source.git), source.ref, join(cacheDir, "git"), {
     signal,
     skillsOnly,
+    // For a dry run, whose cache starts empty; a real sync's `cacheDir` is this one.
+    seed: join(placePaths(places).cache(), "git"),
     // A team manifest's repository is checked again with the config of the fetch itself.
     check: isTeamGit(source) ? (url, cwd) => teamGitProblem(url, cwd, signal) : undefined,
   });

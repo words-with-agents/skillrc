@@ -17,6 +17,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { sha256 } from "fleethosts/hash";
@@ -509,6 +510,36 @@ function copyTree(
   } else {
     copyFileSync(from, to, constants.COPYFILE_FICLONE);
     copied++;
+  }
+}
+
+/**
+ * Copies `from`, a folder of a cache that another process may be changing, to the new folder `to`:
+ * the entries whose name is `wanted`, at any depth. Returns false, with nothing at `to`, when it
+ * can't, so the caller downloads instead. It copies and never links, as git sets the times of an
+ * object it is given again, and the original would get them too.
+ */
+export async function copyCached(
+  from: string,
+  to: string,
+  wanted: (name: string) => boolean = () => true,
+): Promise<boolean> {
+  const copy = async (source: string, dest: string) => {
+    const entries = await readdir(source, { withFileTypes: true });
+    await mkdir(dest, { recursive: true });
+    for (const entry of entries.filter(({ name }) => wanted(name))) {
+      const paths = [join(source, entry.name), join(dest, entry.name)] as const;
+      if (entry.isDirectory()) await copy(...paths);
+      else await copyFile(...paths, constants.COPYFILE_FICLONE);
+    }
+  };
+  try {
+    await copy(from, to);
+    return true;
+  } catch {
+    // Not there, or gone or replaced meanwhile.
+    rmSync(to, { recursive: true, force: true });
+    return false;
   }
 }
 

@@ -1,6 +1,8 @@
-import { join } from "node:path";
-import type { Places } from "fleethosts/places";
+import { existsSync } from "node:fs";
+import { join, relative } from "node:path";
+import { type Places, placePaths } from "fleethosts/places";
 import { guardedFetch, parseNpmSpec, registryUrl } from "../../io/index.ts";
+import { copyCached } from "../../io/fs.ts";
 import { type NpmRelease, cachedNpm, resolveNpm, unpackNpm } from "../../io/npm.ts";
 import type { NpmSource } from "../plan.ts";
 import { teamUrlProblem } from "../teamurl.ts";
@@ -43,6 +45,24 @@ export function prefetchNpmSources(
     ...(guarded(source) ? { fetch: guardedFetch(teamUrlProblem) } : {}),
   });
   const cache = join(cacheDir, "npm");
+  // For a dry run, whose cache starts empty; a real sync's `cacheDir` is this one.
+  const kept = join(placePaths(places).cache(), "npm");
+  /** The version `spec` names in the real cache, where a guarded source's URLs went unchecked. */
+  const held = (source: NpmSource, spec: string) => {
+    if (guarded(source)) return undefined;
+    try {
+      return cachedNpm(spec, source.registry, kept)?.dir;
+    } catch {
+      // A spec that names no package is its source's to report, when its turn comes.
+      return undefined;
+    }
+  };
+  const borrow = async (source: NpmSource, spec: string) => {
+    const from = held(source, spec);
+    if (from === undefined) return;
+    const to = join(cache, relative(kept, from));
+    if (!existsSync(to)) await copyCached(from, to);
+  };
 
   const queue: (() => Promise<void>)[] = [];
   const active = new Set<Promise<void>>();
@@ -70,16 +90,19 @@ export function prefetchNpmSources(
     start();
     return promise;
   };
-  for (const source of sources) if (!lookups.has(requestKey(source))) void lookUp(source, false);
+  for (const source of sources)
+    if (!lookups.has(requestKey(source)) && !held(source, source.npm)) void lookUp(source, false);
 
   return {
     fetch: async (source: NpmSource) => {
+      await borrow(source, source.npm);
       // An earlier source may have unpacked this version since its lookup started, or failed.
       const cached = cachedNpm(source.npm, source.registry, cache);
       if (cached) return cached;
       const key = requestKey(source);
       try {
         const release = await (lookups.get(key) ?? lookUp(source, true));
+        await borrow(source, `${release.name}@${release.version}`);
         return await unpackNpm(places, release, source.registry, request(source));
       } catch (error) {
         lookups.delete(key);
