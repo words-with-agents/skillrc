@@ -157,6 +157,8 @@ rmdir '${asking}'
 `,
       { mode: 0o755 },
     );
+    test.git(test.vendor, "config", "uploadpack.allowAnySHA1InWant", "true");
+    test.commit();
     const forks = Object.fromEntries(
       ["one", "two", "three"].map((name) => [
         name,
@@ -174,7 +176,7 @@ rmdir '${asking}'
       GIT_SSH_VARIANT: "simple",
     });
     expect(child.status, child.stdout + child.stderr).toBe(0);
-    expect(readFileSync(log, "utf8")).toBe("alone\n".repeat(3));
+    expect(readFileSync(log, "utf8")).toBe("alone\n".repeat(6));
     const saved = JSON.parse(readFileSync(join(test.state, "state.json"), "utf8"));
     expect(Object.keys(saved.forks)).toEqual(Object.keys(forks));
   });

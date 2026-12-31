@@ -147,16 +147,20 @@ interface ForkCheck {
   update?: ForkUpdate;
 }
 
+/** A failure before this is a dropped or refused connection, not a server too slow to ask again. */
+const DROPPED_MS = 1_000;
+
 /**
  * The fetches of one sync's forks. The checkout of a default branch that was fetched is read as it
  * is from then on, and a ref whose fetch failed is not asked for again: each of its forks would wait
- * as long as the first. With `together`, repositories are fetched beside each other, so git has no
- * terminal to ask for a password in; one that fails before a remote stops answering is tried once
- * more with the terminal, one at a time.
+ * as long as the first. Once in a sync, a repository that fails fast is tried again. With `together`,
+ * repositories are fetched beside each other, so git has no terminal to ask for a password in; the
+ * second try and the fetches after it have the terminal, and run one at a time.
  */
 function forkFetches(together: boolean): typeof fetchClone {
   const fetched = new Set<string>();
   const failed = new Map<string, unknown>();
+  const retried = new Set<string>();
   const signal = together ? new AbortController().signal : undefined;
   let alone: Promise<unknown> = Promise.resolve();
   return async (places, url, ref, root, options) => {
@@ -165,18 +169,26 @@ function forkFetches(together: boolean): typeof fetchClone {
     if (options?.skillsOnly && fetched.has(key))
       return fetchClone(places, url, ref, root, { ...options, readOnly: true });
     if (failed.has(key)) throw failed.get(key);
-    const started = performance.now();
+    const repository = repoKey(url);
+    const fetchAlone = () => {
+      const turn = alone.then(() => fetchClone(places, url, ref, root, options));
+      alone = turn.catch(() => {});
+      return turn;
+    };
+    const fetchOrRetry = async () => {
+      if (retried.has(repository)) return fetchAlone();
+      const started = performance.now();
+      try {
+        return await fetchClone(places, url, ref, root, { ...options, signal });
+      } catch (error) {
+        const limit = signal && hasControllingTerminal() ? PROMPT_MS : DROPPED_MS;
+        if (!(error instanceof GitError) || performance.now() - started >= limit) throw error;
+        retried.add(repository);
+        return fetchAlone();
+      }
+    };
     try {
-      const clone = await fetchClone(places, url, ref, root, { ...options, signal }).catch(
-        (error: unknown) => {
-          const prompted =
-            signal && error instanceof GitError && performance.now() - started < PROMPT_MS;
-          if (!prompted || !hasControllingTerminal()) throw error;
-          const retry = alone.then(() => fetchClone(places, url, ref, root, options));
-          alone = retry.catch(() => {});
-          return retry;
-        },
-      );
+      const clone = await fetchOrRetry();
       if (ref === undefined) fetched.add(key);
       return clone;
     } catch (error) {

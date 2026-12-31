@@ -2883,7 +2883,7 @@ describe("standalone forks of one repository", () => {
 
   // The transport is a shell script.
   it.skipIf(process.platform === "win32")(
-    "asks once after a failed fetch, tries again at the next sync, and stops when the sync does",
+    "recovers from a dropped connection, and stops when the sync does",
     async () => {
       const vendor = upstream("vendor", skills("one"));
       const base = vendor.head();
@@ -2907,19 +2907,14 @@ exec git-upload-pack '${vendor.url}'
       vendor.commit(skills("two"));
 
       write(drop, "");
-      const dropped = await run();
-      expect(dropped).toMatchObject({ fetches: 1, updated: [] });
-      expect(dropped.warnings).toEqual(
-        names.map((name) => expect.stringContaining(`whether ${name} changed upstream`)),
-      );
-      expect(await run()).toEqual({ fetches: 1, updated: names, warnings: [] });
+      expect(await run()).toEqual({ fetches: 2, updated: names, warnings: [] });
 
       const before = loadState(places).forks;
       vendor.commit(skills("three"));
       write(hang, "");
       vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "5000");
       await expect(run()).rejects.toThrow();
-      expect(fetches(join(root, "trace-2"))).toBe(1);
+      expect(fetches(join(root, "trace-1"))).toBe(1);
       expect(loadState(places).forks).toEqual(before);
 
       rmSync(hang);
@@ -3006,11 +3001,14 @@ describe.skipIf(process.platform === "win32")("forks of several repositories", (
     expect(readFileSync(log, "utf8")).toBe("a\n".repeat(3));
   });
 
-  it("shares a failed fetch across forks and keeps what was found before", async () => {
+  it.each([
+    ["tries a repository that refuses once more", "", 2],
+    ["asks a slow failing repository once", "sleep 1.5; ", 1],
+  ])("%s, and keeps what was found before", async (_, wait, asked) => {
     const log = join(root, "log");
     const down = join(root, "down");
     const { update, run } = forked(
-      `if [ -e '${down}' ] && [ $repo = b ]; then echo "$repo" >> '${log}'; exit 1; fi`,
+      `if [ -e '${down}' ] && [ $repo = b ]; then echo "$repo" >> '${log}'; ${wait}exit 1; fi`,
     );
     update("two");
     await run();
@@ -3019,7 +3017,7 @@ describe.skipIf(process.platform === "win32")("forks of several repositories", (
     update("three");
     write(down, "");
     const failed = await run();
-    expect(readFileSync(log, "utf8")).toBe("b\n".repeat(hasControllingTerminal() ? 2 : 1));
+    expect(readFileSync(log, "utf8")).toBe("b\n".repeat(hasControllingTerminal() ? 2 : asked));
     expect(failed.warnings).toEqual(
       ["b", "b2"].map((name) => expect.stringContaining(`whether ${name} changed upstream`)),
     );
