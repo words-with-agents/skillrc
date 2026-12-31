@@ -5,8 +5,11 @@ import { discard, type IndexRead, readIndex } from "./fetch.ts";
 
 // The websites of one sync, each read before its source's turn.
 
-/** What the sites read ahead may hold until their turns; one that passes it is read in its turn. */
-const HELD_LIMIT = 64 * 1024 * 1024;
+/**
+ * What the sites read ahead may hold until their turns, and the npm tarballs too; one that passes
+ * it is read in its turn.
+ */
+export const HELD_LIMIT = 64 * 1024 * 1024;
 
 const originOf = ({ index }: IndexSource) => (URL.canParse(index) ? new URL(index).origin : index);
 
