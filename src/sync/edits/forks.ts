@@ -145,6 +145,7 @@ export async function checkForks(
             join(cacheDir, "git"),
             {
               offline: true,
+              skillsOnly: true,
             },
           );
           return forkFolder(places, now, fork.path);

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { UserError } from "./errors.ts";
 import { execSignal, git, GitError } from "fleethosts/exec";
 import { isRecord, isRunning, readJsonOrNothing, samePath, sha256, writeJson } from "./fs.ts";
@@ -57,6 +57,8 @@ export interface CachedClone {
   refused: Refusal[];
   /** Paths of git submodules in the commit: their folders are empty, since nothing fetches them. */
   submodules: string[];
+  /** `dir` lacks the files that `skillsOnly` leaves out; absent when it holds every file. */
+  skillsOnly?: true;
   /** The bare repository the cache keeps, which holds `commit` and the commits fetched before. */
   repo?: string;
   /** The commit written out before this fetch, when this fetch brought another. */
@@ -129,6 +131,11 @@ export function hasCachedClone(url: string, ref: string | undefined, root: strin
  *
  * Use a platform-local `root`: a cached checkout can omit paths its operating system cannot write.
  *
+ * With `skillsOnly`, the checkout has every folder and link of the commit, but only the files that
+ * finding and copying its skills reads (see `skillFiles`). The commit is fetched without files, then
+ * the missing ones are asked for together. Such a checkout does not serve a caller that wants every
+ * file: that one downloads the rest, or throws when it may not.
+ *
  * git keeps a bare repository, and each new commit is written out to a fresh folder from its tree,
  * never updated in place: a checkout that git later compares with the disk misreads names on
  * macOS, where the file system folds case and Unicode normalization, and `git clean` then deletes
@@ -144,11 +151,14 @@ export async function fetchClone(
     readOnly = false,
     check,
     cacheUrl = url,
+    skillsOnly = false,
     signal: backgroundSignal,
   }: {
     offline?: boolean;
     readOnly?: boolean;
     cacheUrl?: string;
+    /** The caller reads only skills: leave out the files of the repository that no skill has. */
+    skillsOnly?: boolean;
     signal?: AbortSignal;
     /** Why `url` may not be fetched, asked in the cache's own repository right before each fetch. */
     check?: (url: string, cwd: string) => Promise<string | undefined>;
@@ -162,11 +172,15 @@ export async function fetchClone(
     tree: join(root, key),
     marker: join(root, `${key}.json`),
   };
+  const serves = (held: Marker) => skillsOnly || !held.skillsOnly;
+  const partial = () =>
+    new UserError(`${url} has only its skills in the cache; fetch it online for every file`);
   if (readOnly) {
     const marked = markedCommit(cache.marker);
     if (!marked) throw new UserError(`${url} has never been fetched and --offline is set`);
     if (!existsSync(cache.tree))
       throw new UserError(`${url} has no cached checkout; run sync without --dry-run to repair it`);
+    if (!serves(marked)) throw partial();
     return { dir: cache.tree, ...marked };
   }
   const runGit: typeof git = (args, options) => git(args, { ...options, signal: backgroundSignal });
@@ -174,14 +188,39 @@ export async function fetchClone(
   let written = readMarker(cache.marker, cache.tree);
   if (offline) {
     if (!written) throw new UserError(`${url} has never been fetched and --offline is set`);
+    if (!serves(written)) throw partial();
     return { dir: cache.tree, ...written };
   }
   // A commit never changes: once written out, a ref that names one needs no fetch.
-  if (written && ref && isCommitRef(ref) && written.commit.startsWith(ref.toLowerCase()))
+  if (
+    written &&
+    ref &&
+    isCommitRef(ref) &&
+    written.commit.startsWith(ref.toLowerCase()) &&
+    serves(written)
+  )
     return { dir: cache.tree, ...written, repo: cache.repo };
+  const allowed = async () => {
+    const problem = await check?.(url, cache.repo);
+    if (problem) throw new UserError(problem);
+  };
+  const remote: Remote = {
+    name: places.program,
+    config: [
+      ...(check ? NO_GIT_REDIRECTS : []),
+      // Named for each command only, so the URL is not stored and git, which downloads a missing
+      // file by itself when it can, has nowhere to ask.
+      "-c",
+      `remote.${places.program}.url=${url}`,
+      ...(signal ? ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"] : []),
+    ],
+    runGit,
+  };
+  let refused = false;
   for (let attempt = 0; ; attempt++) {
     const fresh = !(existsSync(cache.repo) && (await usable(cache.repo, runGit)));
     let commit: string;
+    let files: string[] = [];
     try {
       if (fresh) {
         rmSync(cache.repo, { recursive: true, force: true });
@@ -189,28 +228,43 @@ export async function fetchClone(
         // No template: its sample hooks are the deepest files, and nothing here runs hooks.
         await runGit(["init", "--quiet", "--bare", "--template=", "--", cache.repo]);
       }
-      const problem = await check?.(url, cache.repo);
-      if (problem) throw new UserError(problem);
-      commit = await fetchCommit(url, ref, cache.repo, {
-        places,
-        config: check ? NO_GIT_REDIRECTS : [],
-        runGit,
-        cancellable: signal !== undefined,
-      });
+      await allowed();
+      // git remembers the filter for later fetches.
+      commit = await fetchCommit(url, ref, cache.repo, remote, fresh && skillsOnly && !refused);
+      if (written?.commit !== commit || !serves(written)) {
+        const missing = await missingFiles(cache.repo, commit, skillsOnly, runGit);
+        files = missing.files;
+        if (files.length > 0) {
+          await allowed();
+          await fetchFiles(files, cache.repo, remote);
+          // A cache that needed every file gets the next ones with their commit, in one request.
+          if (missing.all)
+            await runGit(["config", "--unset-all", `remote.${remote.name}.partialclonefilter`], {
+              cwd: cache.repo,
+            });
+        }
+      }
     } catch (error) {
+      const refuses = files.length > 0 ? REFUSES_FILES : REFUSES_FILTER;
+      if (!refused && error instanceof GitError && refuses.test(error.result.stderr)) {
+        refused = true;
+        rmSync(cache.repo, { recursive: true, force: true });
+        continue;
+      }
       // The network or the remote: a cache with a commit stays for --offline and later runs.
       if (fresh) rmSync(cache.repo, { recursive: true, force: true });
       else if (signal?.aborted) removeInterruptedFetchLocks(cache.repo, places);
       throw error;
     }
     try {
-      if (written?.commit === commit) return { dir: cache.tree, ...written, repo: cache.repo };
+      if (written?.commit === commit && serves(written))
+        return { dir: cache.tree, ...written, repo: cache.repo };
       return {
         dir: cache.tree,
         commit,
-        ...(await writeTree(cache, commit, runGit, signal)),
+        ...(await writeTree(cache, commit, skillsOnly, runGit, signal)),
         repo: cache.repo,
-        ...(written ? { previous: written.commit } : {}),
+        ...(written && written.commit !== commit ? { previous: written.commit } : {}),
       };
     } catch (error) {
       // The fetch worked, so the cache itself is broken: start it over, once.
@@ -226,6 +280,12 @@ export async function fetchClone(
     }
   }
 }
+
+/** A server set not to leave files out. One that does not know how sends them all instead. */
+const REFUSES_FILTER = /filter '.*' not supported/;
+
+/** A server that sends no file by its id, as git's first protocol does unless set to. */
+const REFUSES_FILES = /unadvertised object|not our ref/;
 
 /** Whether this system leaves out the paths Windows can't write (`Refusal`). */
 const SKIPS_REFUSED = process.platform === "win32";
@@ -252,6 +312,7 @@ function markedCommit(marker: string): Marker | undefined {
     collisions: raw.collisions,
     refused: raw.refused,
     submodules: raw.submodules,
+    ...(raw.skillsOnly === true ? { skillsOnly: true } : {}),
   };
 }
 
@@ -298,7 +359,7 @@ async function recoverTree(
   const marked = markedCommit(cache.marker);
   if (!marked || !(await usable(cache.repo, runGit))) return;
   try {
-    await writeTree(cache, marked.commit, runGit, signal);
+    await writeTree(cache, marked.commit, marked.skillsOnly === true, runGit, signal);
   } catch (error) {
     // The commit is not in the repository after all: the next fetch writes the tree.
     if (!(error instanceof GitError)) throw error;
@@ -326,6 +387,13 @@ function removeInterruptedFetchLocks(repo: string, places: Places) {
   }
 }
 
+interface Remote {
+  name: string;
+  /** What names its URL, and how to talk to it. */
+  config: readonly string[];
+  runGit: typeof git;
+}
+
 /**
  * Fetches `ref` and returns its commit, under `refs/<program>/`. A ref that is no branch or tag is
  * read as a commit.
@@ -334,29 +402,18 @@ async function fetchCommit(
   url: string,
   ref: string | undefined,
   repo: string,
-  {
-    places,
-    config,
-    runGit,
-    cancellable,
-  }: { places: Places; config: readonly string[]; runGit: typeof git; cancellable: boolean },
+  { name, config, runGit }: Remote,
+  filter: boolean,
 ): Promise<string> {
-  const refs = `refs/${places.program}`;
-  const maintenance = cancellable
-    ? ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"]
-    : [];
-  const args = [
+  const refs = `refs/${name}`;
+  const fetch = [
     ...config,
-    ...maintenance,
     "fetch",
     "--quiet",
-    "--depth",
-    "1",
     "--no-tags",
-    "--",
-    url,
-    `+${ref ?? "HEAD"}:${refs}/incoming`,
+    ...(filter ? ["--filter=blob:none"] : []),
   ];
+  const args = [...fetch, "--depth", "1", "--", name, `+${ref ?? "HEAD"}:${refs}/incoming`];
   const fetched = await runGit(args, {
     cwd: repo,
     allowFail: true,
@@ -378,14 +435,10 @@ async function fetchCommit(
   const shallow = status.stdout.trim() === "true";
   await runGit(
     [
-      ...config,
-      ...maintenance,
-      "fetch",
-      "--quiet",
-      "--no-tags",
+      ...fetch,
       ...(shallow ? ["--unshallow"] : []),
       "--",
-      url,
+      name,
       `+refs/heads/*:${refs}/heads/*`,
       `+refs/tags/*:${refs}/tags/*`,
     ],
@@ -402,6 +455,39 @@ async function fetchCommit(
   return found.stdout.trim();
 }
 
+/** The ids of the files to write out for `commit` that the repository does not hold, and whether it needs all. */
+async function missingFiles(
+  repo: string,
+  commit: string,
+  skillsOnly: boolean,
+  runGit: typeof git,
+): Promise<{ files: string[]; all: boolean }> {
+  const listed = await runGit(["rev-list", "--objects", "--missing=print", `${commit}^{tree}`], {
+    cwd: repo,
+    allowFail: true,
+  });
+  const missing = new Set(listed.stdout.match(/^\?.+$/gm)?.map((line) => line.slice(1)));
+  // A repository git can't read is found broken, and started over, when its files are written.
+  if (listed.code !== 0 || missing.size === 0) return { files: [], all: false };
+  const entries = await listTree(repo, commit, runGit);
+  const chosen = skillsOnly ? skillFiles(entries) : undefined;
+  const ids = new Set((chosen ?? entries).map(({ id }) => id));
+  return { files: [...ids].filter((id) => missing.has(id)), all: !chosen };
+}
+
+/** Downloads files by their ids, all in one request. */
+async function fetchFiles(ids: readonly string[], repo: string, { name, config, runGit }: Remote) {
+  // git would tell the server which commits it has, and the server would then leave out their files.
+  const negotiation = ["-c", "fetch.negotiationAlgorithm=noop"];
+  const fetch = ["fetch", "--quiet", "--no-tags", "--no-auto-maintenance", "--stdin", "--", name];
+  await runGit([...config, ...negotiation, ...fetch], {
+    cwd: repo,
+    input: ids.map((id) => `${id}\n`).join(""),
+    timeoutMs: 600_000,
+    keepTerminal: true,
+  });
+}
+
 interface CacheFiles {
   repo: string;
   tree: string;
@@ -411,20 +497,21 @@ interface CacheFiles {
 /**
  * Writes the files of `commit` to a new folder that then replaces `cache.tree`, leaving out the
  * paths that would share a folder on macOS and Windows, and on Windows those it can't write.
- * Returns those, and the submodules.
+ * Returns those, the submodules, and whether it left out files that no skill has.
  */
 async function writeTree(
   cache: CacheFiles,
   commit: string,
+  skillsOnly: boolean,
   runGit: typeof git,
   signal?: AbortSignal,
-): Promise<Pick<CachedClone, "collisions" | "refused" | "submodules">> {
+): Promise<Pick<CachedClone, "collisions" | "refused" | "submodules" | "skillsOnly">> {
   const temp = `${cache.tree}.${process.pid}.tmp`;
   const old = `${cache.tree}.${process.pid}.old`;
   rmSync(temp, { recursive: true, force: true });
   mkdirSync(temp, { recursive: true });
   try {
-    const paths = await checkoutTree(cache.repo, commit, temp, runGit);
+    const paths = await checkoutTree(cache.repo, commit, skillsOnly, temp, runGit);
     const metadata = { commit, ...paths };
     writeJson(`${cache.tree}.${process.pid}.pending`, metadata);
     // Moved aside, not deleted, so a kill here leaves a whole tree for `recoverTree`.
@@ -443,39 +530,91 @@ async function writeTree(
   }
 }
 
-/** Reads an independent checkout without publishing it or changing the cached index. */
+/**
+ * Reads an independent checkout without publishing it or changing the cached index. Downloads
+ * nothing, so a commit fetched with `skillsOnly` can only be read with it.
+ */
 export async function withGitTree<T>(
   repo: string,
   commit: string,
   read: (dir: string) => Promise<T> | T,
+  { skillsOnly = false }: { skillsOnly?: boolean } = {},
 ): Promise<T> {
   const temp = mkdtempSync(`${repo}.inspect-`);
   try {
     const tree = join(temp, "tree");
     mkdirSync(tree);
-    await checkoutTree(repo, commit, tree, git, join(temp, "index"));
+    await checkoutTree(repo, commit, skillsOnly, tree, git, join(temp, "index"));
     return await read(tree);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
-async function checkoutTree(
-  repo: string,
-  commit: string,
-  dir: string,
-  runGit: typeof git,
-  indexFile?: string,
-) {
+interface TreeEntry {
+  line: string;
+  mode: string;
+  id: string;
+  path: string;
+}
+
+async function listTree(repo: string, commit: string, runGit: typeof git): Promise<TreeEntry[]> {
   const listed = await runGit(["ls-tree", "-r", "-z", "--full-tree", commit], { cwd: repo });
-  const entries = listed.stdout
+  return listed.stdout
     .trim()
     .split("\0")
     .filter(Boolean)
     .map((line) => {
       const tab = line.indexOf("\t");
-      return { line, mode: line.slice(0, line.indexOf(" ")), path: line.slice(tab + 1) };
+      const [mode = "", , id = ""] = line.slice(0, tab).split(" ");
+      return { line, mode, id, path: line.slice(tab + 1) };
     });
+}
+
+const foldPath = (path: string) => path.split("/").map(nameKey).join("/");
+
+/** Files outside a skill's folder that finding skills reads, or that say how git writes a skill's. */
+const READ_FOR_SKILLS =
+  /(?:^|\/)(?:\.gitattributes|skills-lock\.json|skills\.sh\.json|\.claude-plugin(?:\/[^/]+)?)$/;
+
+/**
+ * The entries that finding and copying skills needs: the files of every folder with a SKILL.md,
+ * `READ_FOR_SKILLS`, and every link and submodule. Undefined to take them all: a skill at the root,
+ * a link among those files, which may lead to any other, or a repository that is mostly skills,
+ * where a second request at each update costs more than the few files it leaves out. Names are
+ * compared as macOS and Windows find them.
+ */
+function skillFiles(entries: TreeEntry[]): TreeEntry[] | undefined {
+  const keyed = entries.map((entry) => ({ entry, key: foldPath(entry.path) }));
+  const skills = new Set(
+    keyed
+      .filter(({ key }) => posix.basename(key) === "skill.md")
+      .map(({ key }) => posix.dirname(key)),
+  );
+  if (skills.has(".")) return undefined;
+  const inSkill = (key: string) => {
+    for (let at = key.lastIndexOf("/"); at > 0; at = key.lastIndexOf("/", at - 1))
+      if (skills.has(key.slice(0, at))) return true;
+    return false;
+  };
+  const chosen: TreeEntry[] = [];
+  for (const { entry, key } of keyed) {
+    const read = READ_FOR_SKILLS.test(key) || inSkill(key);
+    if (read && entry.mode === "120000") return undefined;
+    if (read || entry.mode === "120000" || entry.mode === "160000") chosen.push(entry);
+  }
+  return chosen.length * 2 < entries.length ? chosen : undefined;
+}
+
+async function checkoutTree(
+  repo: string,
+  commit: string,
+  skillsOnly: boolean,
+  dir: string,
+  runGit: typeof git,
+  indexFile?: string,
+) {
+  const entries = await listTree(repo, commit, runGit);
   const refused = refusals(entries.map((entry) => entry.path));
   const within = (paths: readonly { path: string }[]) => (file: string) =>
     paths.some(({ path }) => file === path || file.startsWith(`${path}/`));
@@ -494,14 +633,27 @@ async function checkoutTree(
     `--work-tree=${dir}`,
   ];
   // The index gets only the paths written out: git refuses paths Windows can't write.
-  const options = { cwd: repo, indexFile };
+  const options = { cwd: repo, indexFile, noFetch: true };
   await runGit([...at, "read-tree", "--empty"], options);
   await runGit([...at, "update-index", "-z", "--index-info"], {
     ...options,
     input: kept.map((entry) => `${entry.line}\0`).join(""),
   });
-  await runGit([...at, "checkout-index", "--all", "--force"], options);
-  return { collisions: left, refused, submodules };
+  const files = skillsOnly ? skillFiles(entries) : undefined;
+  if (files) {
+    // The index took these paths, so none leads out of `dir`.
+    for (const folder of new Set(kept.map(({ path }) => posix.dirname(path))))
+      mkdirSync(join(dir, folder), { recursive: true });
+    const chosen = new Set(files);
+    await runGit([...at, "checkout-index", "-z", "--stdin", "--force"], {
+      ...options,
+      input: kept
+        .filter((entry) => chosen.has(entry))
+        .map((entry) => `${entry.path}\0`)
+        .join(""),
+    });
+  } else await runGit([...at, "checkout-index", "--all", "--force"], options);
+  return { collisions: left, refused, submodules, ...(files ? { skillsOnly: true as const } : {}) };
 }
 
 /**

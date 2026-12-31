@@ -15,7 +15,7 @@ Call `fetchClone` and `fetchNpm` from `skillrc/io` outside the sync engine. Both
 ::steps
 ### Fetch a git repository
 
-Call [`fetchClone`](/reference/io#git-cache) to check out `ref` (or the default branch when `undefined`) into a cache `root`. Keep `root` on one operating system: a checkout omits the paths its OS cannot write, and a cache hit reuses that checkout.
+Call [`fetchClone`](/reference/io#git-cache) to check out `ref` (or the default branch when `undefined`) into a cache `root`. Keep `root` on one operating system: a checkout omits the paths its OS cannot write, and a cache hit reuses that checkout. Pass `{ skillsOnly: true }` when you read only the skills of a large repository: the other files are not downloaded.
 
 ```ts
 import { placePaths, standardPlaces } from "fleethosts/places";

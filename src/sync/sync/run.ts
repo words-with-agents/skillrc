@@ -196,6 +196,7 @@ export async function syncSources(run: Run) {
     run.loaded.sources.filter((source) => fetchedNow(run, source)),
     run.cacheDir,
     run.dryRun,
+    run.state,
     () => run.prefetchClone?.drain(),
   );
   run.prefetch = prefetch;
