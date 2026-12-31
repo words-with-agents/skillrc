@@ -265,6 +265,8 @@ describe("a clone of a repository's skills", () => {
 
   it("still names every path a system leaves out, and every submodule", async () => {
     const { url, work, first } = upstream();
+    // git on Windows refuses to add a name Windows reserves.
+    git(work, "config", "core.protectNTFS", "false");
     git(work, "update-index", "--add", "--cacheinfo", `160000,${first},vendor/lib`);
     const blob = git(work, "rev-parse", "HEAD:README.md");
     for (const path of ["src/aux.txt", "src/ONE.ts"])
