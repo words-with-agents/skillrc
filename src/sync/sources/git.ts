@@ -20,7 +20,7 @@ import {
 } from "../../io/index.ts";
 import type { CloneSource, GitSource, Source, VendoredSource } from "../plan.ts";
 import { teamGitProblem } from "../teamurl.ts";
-import type { SourceState } from "../state.ts";
+import type { SourceState, State } from "../state.ts";
 import { discover, linkedFolders, withBase } from "./discover.ts";
 
 // Git sources: the shared fetch cache, and proof that a repository dropped its skills.
@@ -128,7 +128,7 @@ async function noCommittedSkills(
 export async function allGone(
   source: GitSource,
   state: SourceState,
-  { commit, repo }: CachedClone,
+  { commit, repo, skillsOnly }: CachedClone,
   missingBase: boolean,
 ) {
   if (state.commit === undefined || repo === undefined) return false;
@@ -155,10 +155,14 @@ export async function allGone(
   }
   const hasManifest = [...tree.keys()].some((file) => nameKey(posix.basename(file)) === "skill.md");
   if (!hasManifest) return true;
-  return withGitTree(repo, commit, (root) =>
-    manifests.some((manifest) => hasInTreeManifest(root, manifest))
-      ? false
-      : noCommittedSkills(source, root, matches),
+  return withGitTree(
+    repo,
+    commit,
+    (root) =>
+      manifests.some((manifest) => hasInTreeManifest(root, manifest))
+        ? false
+        : noCommittedSkills(source, root, matches),
+    { skillsOnly },
   );
 }
 
@@ -173,15 +177,16 @@ export const noSkills = (dir: string): SkillSource => ({
 const isTeamGit = (source: GitSource | CloneSource) =>
   source.kind === "git" && source.via !== undefined;
 
-/** Fetches a git source into the cache under `cacheDir`. */
+/** Fetches a git source into the cache under `cacheDir`: every file, or only its skills. */
 export const fetchGitSource = (
   places: Places,
   source: GitSource | CloneSource,
   cacheDir: string,
-  signal?: AbortSignal,
+  { signal, skillsOnly }: { signal?: AbortSignal; skillsOnly?: boolean } = {},
 ) =>
   fetchClone(places, gitUrl(source.git), source.ref, join(cacheDir, "git"), {
     signal,
+    skillsOnly,
     // A team manifest's repository is checked again with the config of the fetch itself.
     check: isTeamGit(source) ? (url, cwd) => teamGitProblem(url, cwd, signal) : undefined,
   });
@@ -208,9 +213,19 @@ export function prefetchGitSources(
   sources: Source[],
   cacheDir: string,
   dryRun: boolean,
+  state: State,
   drainClones: () => Promise<boolean> | undefined,
 ) {
   const byCache = new Map<string, GitSource | null>();
+  // One checkout serves every source of a repository, so one that reads other files brings them all.
+  const whole = new Set(
+    sources
+      .filter((source) => source.kind === "clone" || source.kind === "git")
+      .filter(
+        (source) => source.kind === "clone" || source.files || state.sources[source.id]?.files,
+      )
+      .map(gitSourceKey),
+  );
   for (const source of sources) {
     if (source.kind === "clone" && dryRun) byCache.set(gitSourceKey(source), null);
     if (source.kind !== "git") continue;
@@ -244,12 +259,17 @@ export function prefetchGitSources(
       active.add(done);
     }
   };
+  const skillsOnly = (source: GitSource | CloneSource) => !whole.has(gitSourceKey(source));
   const enqueue = (source: GitSource | CloneSource, urgent: boolean) => {
     if (signal.aborted) return Promise.reject<CachedClone>(signal.reason);
     const { promise, resolve, reject } = Promise.withResolvers<CachedClone>();
     promise.catch(() => {});
     const job = {
-      run: () => fetchGitSource(places, source, cacheDir, signal).then(resolve, reject),
+      run: () =>
+        fetchGitSource(places, source, cacheDir, { signal, skillsOnly: skillsOnly(source) }).then(
+          resolve,
+          reject,
+        ),
       reject,
     };
     if (urgent) jobs.unshift(job);
@@ -277,7 +297,9 @@ export function prefetchGitSources(
       if (!hadClones && !hasControllingTerminal()) throw error;
       if (hadClones) await drain();
       signal.throwIfAborted();
-      const retry = (shared && foreground.get(key)) || fetchGitSource(places, source, cacheDir);
+      const retry =
+        (shared && foreground.get(key)) ||
+        fetchGitSource(places, source, cacheDir, { skillsOnly: skillsOnly(source) });
       if (shared) foreground.set(key, retry);
       return retry;
     }

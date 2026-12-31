@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type Places, placePaths } from "fleethosts/places";
 import {
@@ -145,9 +146,22 @@ export async function checkForks(
             join(cacheDir, "git"),
             {
               offline: true,
+              skillsOnly: true,
             },
           );
-          return forkFolder(places, now, fork.path);
+          const dir = forkFolder(places, now, fork.path);
+          // Without its manifest a partial checkout can omit surviving files of the fork.
+          if (now.skillsOnly && !existsSync(join(dir, "SKILL.md"))) {
+            const full = await forkUpstream(
+              places,
+              { from: source.git, path: fork.path },
+              source.ref,
+              source.via !== undefined,
+            );
+            if (full.commit !== now.commit) throw new UserError("the fork moved during comparison");
+            return full.dir;
+          }
+          return dir;
         },
       };
     } else {

@@ -2843,6 +2843,146 @@ it("does not write a Claude plugin unless the host enables it", async () => {
   expect(existsSync(join(claudeHome, "skills", PROGRAM))).toBe(false);
 });
 
+describe("a git source's downloads", () => {
+  const FILES = {
+    "README.md": "readme\n",
+    "commands/go.md": "go\n",
+    "packages/ui/skills/ui/SKILL.md": skillMd("ui"),
+    "skills/note/SKILL.md": skillMd("note"),
+    "src/index.ts": "code\n",
+  };
+  const commands = { commands: { fake: "commands/*" } };
+  const at = (id: string, url: string, skills?: string, files?: GitSource["files"]): GitSource => ({
+    ...vendored(id, url),
+    ...(skills ? { skills } : {}),
+    ...(files ? { files } : {}),
+  });
+
+  /** A remote that can leave files out, and a sync that counts the requests git makes. */
+  function remote(files: Record<string, string> = FILES) {
+    const team = upstream("team", files);
+    git(team.url, "config", "uploadpack.allowFilter", "true");
+    let runs = 0;
+    const run = async (sources: Source[], options?: Parameters<typeof sync>[2]) => {
+      const trace = join(root, `requests-${runs++}`);
+      write(trace, "");
+      vi.stubEnv("GIT_TRACE2_EVENT", trace);
+      const report = await sync(
+        places,
+        host(() => plan(sources)),
+        options,
+      );
+      vi.stubEnv("GIT_TRACE2_EVENT", undefined);
+      const requests = readFileSync(trace, "utf8")
+        .split("\n")
+        .filter((line) => line.includes('"event":"start"') && /"fetch"/.test(line)).length;
+      return { requests, report };
+    };
+    return { ...team, run };
+  }
+
+  /** The files of the one checkout the cache holds. */
+  function checkedOut() {
+    const cache = join(places.state, "cache", "git");
+    const trees = readdirSync(cache).filter((name) => /^[0-9a-f]{16}$/.test(name));
+    expect(trees).toHaveLength(1);
+    return readdirSync(join(cache, trees[0]!), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name)
+      .sort();
+  }
+
+  it("holds only the skills of a repository, for every source of it", async () => {
+    const { url, run } = remote();
+    const first = await run([at("one", url, "skills/*")]);
+    expect(first).toMatchObject({ requests: 2, report: { ok: true, warnings: [] } });
+    expect(checkedOut()).toEqual(["SKILL.md", "SKILL.md"]);
+
+    // Another folder of the same commit is there already.
+    const moved = await run([at("one", url, "packages/ui/skills/*")]);
+    expect(moved).toMatchObject({ requests: 1, report: { ok: true } });
+    expect(moved.report.skills).toMatchObject({ added: ["ui"], removed: ["note"] });
+
+    const both = await run([at("one", url, "skills/*"), at("two", url, "packages/ui/skills/*")]);
+    expect(both).toMatchObject({ requests: 1, report: { ok: true } });
+    expect(both.report.skills.names).toEqual(["note", "ui"]);
+  });
+
+  it("holds every file while a source of the repository provides files", async () => {
+    const team = remote();
+    const { url, run } = team;
+    const skills = at("one", url, "skills/*");
+    await run([skills]);
+    const added = await run([skills, at("two", url, "packages/ui/skills/*", commands)]);
+    expect(added.report.errors).toEqual([]);
+    expect(added.report.sources[1]!.changed).toContain("commands/go.md");
+    expect(checkedOut()).toContain("index.ts");
+
+    // The run that drops the files still reads the repository as it was recorded.
+    const dropped = await run([skills, at("two", url, "packages/ui/skills/*")]);
+    expect(dropped.report.errors).toEqual([]);
+    team.commit({ "src/index.ts": "changed\n" });
+    expect(await run([skills])).toMatchObject({ requests: 1, report: { ok: true, errors: [] } });
+    expect(checkedOut()).toEqual(["SKILL.md", "SKILL.md"]);
+  });
+
+  it("previews and works offline without the files it left out", async () => {
+    const team = remote();
+    const { url, run } = team;
+    const source = at("one", url, "skills/*");
+    await run([source]);
+    team.commit({ "skills/note/SKILL.md": skillMd("note", "two") });
+    const preview = await run([source], { dryRun: true });
+    expect(preview.report).toMatchObject({ ok: true, skills: { updated: ["note"] } });
+    const offline = await run([at("one", url, "skills/*", commands)], { offline: true });
+    expect(offline).toMatchObject({ requests: 0, report: { ok: true, errors: [] } });
+    expect(await run([source])).toMatchObject({
+      report: { ok: true, skills: { updated: ["note"] } },
+    });
+  });
+
+  it("removes the skills when the repository keeps their folder and drops them", async () => {
+    const { url, run } = remote();
+    const work = join(root, "upstream", "team");
+    await run([at("one", url, "skills/*")]);
+    git(work, "rm", "--quiet", "skills/note/SKILL.md");
+    write(join(work, "skills/README.md"), "none left\n");
+    git(work, "add", "-A");
+    git(work, "commit", "--quiet", "-m", "drop");
+    git(work, "push", "--quiet", "origin", "main");
+    const { report } = await run([at("one", url, "skills/*")]);
+    expect(report.errors).toEqual([]);
+    expect(report.skills.removed).toEqual(["note"]);
+  });
+
+  it("compares a fork with the source's own download", async () => {
+    const team = remote();
+    team.commit({ "skills/note/readme": "kept", "src/other.ts": "other" });
+    const base = team.head();
+    const personal = join(root, "personal");
+    write(join(personal, "skills/note/SKILL.md"), skillMd("note", "mine"));
+    team.commit({ "skills/note/SKILL.md": skillMd("note", "two") });
+    const sources = [
+      local("personal", personal, true),
+      at("one", team.url, "packages/ui/skills/*"),
+    ];
+    const engine = host(() =>
+      plan(sources, {
+        forks: { note: { from: team.url, path: "skills/note", base, upstream: "git" } },
+      }),
+    );
+    const report = await sync(places, engine);
+    expect(report.errors).toEqual([]);
+    expect(report.pending.map((entry) => entry.skill)).toEqual(["note"]);
+    expect(checkedOut()).toEqual(["SKILL.md", "SKILL.md", "readme"]);
+    const work = join(root, "upstream", "team");
+    git(work, "rm", "--quiet", "skills/note/SKILL.md");
+    team.commit({ "README.md": "changed" });
+    const removed = await sync(places, engine);
+    expect(removed.pending).toMatchObject([{ skill: "note", files: ["SKILL.md"] }]);
+  });
+});
+
 describe("a sync while an update is held", () => {
   const script = "#!/bin/sh\necho held\n";
   const store = (copy: "live" | "upstream", file: string) =>

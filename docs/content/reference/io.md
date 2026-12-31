@@ -98,6 +98,7 @@ function fetchClone(
     offline?: boolean;
     readOnly?: boolean;
     cacheUrl?: string;
+    skillsOnly?: boolean;
     signal?: AbortSignal;
     check?: (url: string, cwd: string) => Promise<string | undefined>;
   },
@@ -109,6 +110,7 @@ interface CachedClone {
   collisions: { path: string; kept: string }[];
   refused: { path: string; problem: string }[];
   submodules: string[];
+  skillsOnly?: true;
   repo?: string;
   previous?: string;
 }
@@ -118,16 +120,22 @@ function repoKey(spec: string): string;
 function cloneKey(url: string, ref?: string): string;
 function hasCachedClone(url: string, ref: string | undefined, root: string): boolean;
 function isCommitRef(ref: string): boolean;
-function withGitTree<T>(repo: string, commit: string, read: (dir: string) => Promise<T> | T): Promise<T>;
+function withGitTree<T>(
+  repo: string,
+  commit: string,
+  read: (dir: string) => Promise<T> | T,
+  options?: { skillsOnly?: boolean },
+): Promise<T>;
 ```
 
 | Option / Helper | Behaviour |
 | --- | --- |
 | `offline` / `readOnly` | Return cached commit (`readOnly` runs no `git`); both throw `UserError` if never fetched (`readOnly` also if checkout missing) |
+| `skillsOnly` | Downloads and writes only the files of folders with a `SKILL.md`, plus links, `.gitattributes` and the manifests that list skills; every folder is there. Brings every file when a skill is at the root or holds a link, or when most files belong to skills. A later call without it downloads the rest, or throws `UserError` with `offline` or `readOnly`. A server that refuses to leave files out sends them all |
 | `cacheUrl` / `check` / `signal` | Cache key URL; pre-fetch URL guard throwing `UserError` (disables git redirects); abort signal |
 | `gitUrl` / `repoKey` | Expands `owner/repo`, `github:`, `gitlab:`; normalizes URL to lowercased `host/path` |
 | `cloneKey` / `hasCachedClone` | First 16 hex digits of `sha256("<url>#<ref>")`; checks cached checkout |
-| `isCommitRef` / `withGitTree` | True for 7–40 hex digits; checks out `commit` from bare `repo` into temp dir for `read`, then deletes it |
+| `isCommitRef` / `withGitTree` | True for 7–40 hex digits; checks out `commit` from bare `repo` into temp dir for `read`, then deletes it; downloads nothing, so pass `skillsOnly` for a commit fetched with it |
 
 ## npm and archives
 
