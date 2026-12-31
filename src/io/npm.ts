@@ -55,16 +55,16 @@ const TARBALL_LIMIT = 100 * 1024 * 1024;
 async function readCapped(
   response: Response,
   label: string,
-  onChunk: () => void = () => {},
+  onChunk: (bytes: number) => void = () => {},
 ): Promise<Uint8Array<ArrayBuffer>> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > TARBALL_LIMIT)
     throw new Error(`${label}: the tarball is too large (${declared} bytes)`);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  onChunk();
+  onChunk(0);
   for await (const chunk of response.body ?? []) {
-    onChunk();
+    onChunk(chunk.byteLength);
     size += chunk.byteLength;
     if (size > TARBALL_LIMIT) throw new Error(`${label}: the tarball is larger than 100 MB`);
     chunks.push(chunk);
@@ -103,6 +103,8 @@ export interface FetchBudget {
   before(url: string): string | undefined;
   /** Why the body of `url` is refused; `unpacked` is a gzip body, unpacked. */
   after(url: string, body: Uint8Array, unpacked: Buffer | undefined): string | undefined;
+  /** Told the size of each piece of a body as it arrives. */
+  received?(bytes: number): void;
 }
 
 /**
@@ -153,7 +155,8 @@ export function createCappedFetch(
     try {
       response = await original(input, { ...init, signal: AbortSignal.any(signals) });
       if (!NO_BODY.has(response.status)) {
-        body = await readCapped(response, response.url || url, () => {
+        body = await readCapped(response, response.url || url, (bytes) => {
+          budget?.received?.(bytes);
           clearTimeout(idle);
           idle = after(limits.idleMs, `sent nothing for ${limits.idleMs / 1000} s`);
         });

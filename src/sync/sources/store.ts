@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isDiagnostic, resolveSource, type SkillSource } from "skills";
+import { isDiagnostic, type SkillSource } from "skills";
 import { git } from "fleethosts/exec";
 import type { Places } from "fleethosts/places";
 import {
@@ -18,12 +18,11 @@ import {
   skillBudget,
   SkillTooLargeError,
 } from "../../io/index.ts";
-import type { Source, VendoredSource } from "../plan.ts";
+import type { IndexSource, Source, VendoredSource } from "../plan.ts";
 import type { SourceState } from "../state.ts";
 import {
   type SkillEntry,
   type SourceContext,
-  SKILLS_OPTIONS,
   type Found,
   discover,
   linkedFolders,
@@ -48,8 +47,7 @@ export async function openVendored(
   state: SourceState,
   ctx: SourceContext,
   warnings: string[],
-  /** Index skills whose download was skipped, filled in while `skills` reads the index. */
-  unchanged: ReadonlySet<string> = new Set(),
+  openIndex: (source: IndexSource) => Promise<SkillSource>,
 ) {
   switch (source.kind) {
     case "git": {
@@ -120,14 +118,7 @@ export async function openVendored(
     }
     case "index":
       return {
-        handle: await resolveSource(source.index, {
-          config: SKILLS_OPTIONS,
-          signal: ctx.signal,
-        }).catch((error: unknown) => {
-          // `skills` fails when an index gives it no skill, as when all are unchanged.
-          if (unchanged.size === 0) throw error;
-          return noSkills(source.index);
-        }),
+        handle: await openIndex(source),
         version: state.commit,
         glob: undefined,
         root: undefined,
