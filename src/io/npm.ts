@@ -4,6 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { isNativeError } from "node:util/types";
 import { errorMessage } from "./errors.ts";
 import { isErrno, isRecord } from "./fs.ts";
+import { expireAfter } from "./patience.ts";
 import { envName, type Places } from "fleethosts/places";
 import { extractStripped, gunzipCapped, readTgz } from "./tar.ts";
 
@@ -141,10 +142,10 @@ export function createCappedFetch(
     let why = "";
     let over: string | undefined;
     const after = (ms: number, what: string) =>
-      setTimeout(() => {
+      expireAfter(ms, () => {
         why = what;
         stop.abort(new Error(what));
-      }, ms);
+      });
     const callerSignal =
       init?.signal === undefined && input instanceof Request ? input.signal : init?.signal;
     const signals = [stop.signal, source, ...(callerSignal ? [callerSignal] : [])];
@@ -157,7 +158,7 @@ export function createCappedFetch(
       if (!NO_BODY.has(response.status)) {
         body = await readCapped(response, response.url || url, (bytes) => {
           budget?.received?.(bytes);
-          clearTimeout(idle);
+          idle();
           idle = after(limits.idleMs, `sent nothing for ${limits.idleMs / 1000} s`);
         });
         const unpacked =
@@ -175,8 +176,8 @@ export function createCappedFetch(
       refused.push(`${url}: ${message}`);
       throw why || source.aborted ? new Error(`${url} ${message}`) : error;
     } finally {
-      clearTimeout(total);
-      clearTimeout(idle);
+      total();
+      idle();
       release();
     }
     const capped = new Response(body, {

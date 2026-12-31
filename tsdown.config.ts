@@ -56,7 +56,7 @@ const config: UserConfig = defineConfig({
       transform(code, id) {
         if (!/[\\/]node_modules[\\/]skills[\\/]dist[\\/].*\.mjs$/u.test(id)) return;
         if (!/\bfetch\(/u.test(code)) return;
-        return `import { skillsFetch as fetch } from ${JSON.stringify(fetchAdapter)};\n${code}`;
+        return `import { skillsFetch as fetch, SkillsAbortSignal as AbortSignal } from ${JSON.stringify(fetchAdapter)};\n${code}`;
       },
     },
   ],
