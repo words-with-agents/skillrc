@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { git } from "fleethosts/exec";
+import { git, GitError, hasControllingTerminal } from "fleethosts/exec";
 import { type Places, placePaths } from "fleethosts/places";
 import {
   type CachedClone,
@@ -20,7 +20,8 @@ import {
 } from "../../io/index.ts";
 import { type Fork, type Plan } from "../plan.ts";
 import { teamGitProblem } from "../teamurl.ts";
-import { FORK_TREE_VERSION, type State } from "../state.ts";
+import { FORK_TREE_VERSION, type ForkState, type State } from "../state.ts";
+import { PROMPT_MS, runTogether } from "../sources/clones.ts";
 import { confine } from "./locate.ts";
 
 function forkGitSource(loaded: Plan, fork: Fork) {
@@ -75,16 +76,16 @@ export async function forkUpstream(
   places: Places,
   fork: { from: string; path: string },
   ref?: string,
-  { team = false, readOnly = false }: { team?: boolean; readOnly?: boolean } = {},
+  { team = false, fetch = fetchClone }: { team?: boolean; fetch?: typeof fetchClone } = {},
 ) {
   const url = gitUrl(fork.from);
   const cache = forkCache(places);
-  const fetch = (options: { skillsOnly?: boolean; readOnly?: boolean }) =>
-    fetchClone(places, url, ref, cache, { ...options, check: team ? teamGitProblem : undefined });
-  let clone = await fetch({ skillsOnly: true, readOnly });
+  const check = team ? teamGitProblem : undefined;
+  let clone = await fetch(places, url, ref, cache, { skillsOnly: true, check });
   const dir = forkFolder(places, clone, fork.path);
   if (mayLackFiles(clone, dir)) {
-    if (existsSync(dir) || hasLinkedParent(clone.dir, dir)) clone = await fetch({});
+    if (existsSync(dir) || hasLinkedParent(clone.dir, dir))
+      clone = await fetch(places, url, ref, cache, { check });
     else {
       // Git pathspecs can miss a replacement file on a case-insensitive filesystem.
       const listed = await git(["ls-tree", "-rz", "--name-only", "--full-tree", clone.commit], {
@@ -94,16 +95,16 @@ export async function forkUpstream(
       const fold = (path: string) => path.split("/").map(nameKey).join("/");
       const key = fold(fork.path);
       if (listed.code !== 0 || listed.stdout.split("\0").some((file) => fold(file) === key))
-        clone = await fetch({});
+        clone = await fetch(places, url, ref, cache, { check });
     }
   }
   return { dir: forkFolder(places, clone, fork.path), commit: clone.commit };
 }
 
 /** The fork's base folder upstream, or undefined when the fork records no base. */
-export async function forkBase(places: Places, fork: Fork, team = false) {
+export async function forkBase(places: Places, fork: Fork, team = false, fetch = fetchClone) {
   if (fork.base === undefined) return undefined;
-  return (await forkUpstream(places, fork, fork.base, { team })).dir;
+  return (await forkUpstream(places, fork, fork.base, { team, fetch })).dir;
 }
 
 function forkRepositoryLabel(from: string): string {
@@ -139,6 +140,53 @@ interface ForkHead {
   dir: () => Promise<string>;
 }
 
+/** What a sync found out about one fork. */
+interface ForkCheck {
+  warning?: string;
+  record?: ForkState;
+  update?: ForkUpdate;
+}
+
+/**
+ * The fetches of one sync's forks. The checkout of a default branch that was fetched is read as it
+ * is from then on, and a ref whose fetch failed is not asked for again: each of its forks would wait
+ * as long as the first. With `together`, repositories are fetched beside each other, so git has no
+ * terminal to ask for a password in; one that fails before a remote stops answering is tried once
+ * more with the terminal, one at a time.
+ */
+function forkFetches(together: boolean): typeof fetchClone {
+  const fetched = new Set<string>();
+  const failed = new Map<string, GitError>();
+  const signal = together ? new AbortController().signal : undefined;
+  let alone: Promise<unknown> = Promise.resolve();
+  return async (places, url, ref, root, options) => {
+    const key = cloneKey(url, ref);
+    // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
+    if (options?.skillsOnly && fetched.has(key))
+      return fetchClone(places, url, ref, root, { ...options, readOnly: true });
+    const failure = failed.get(key);
+    if (failure) throw failure;
+    const started = performance.now();
+    try {
+      const clone = await fetchClone(places, url, ref, root, { ...options, signal }).catch(
+        (error: unknown) => {
+          const prompted =
+            signal && error instanceof GitError && performance.now() - started < PROMPT_MS;
+          if (!prompted || !hasControllingTerminal()) throw error;
+          const retry = alone.then(() => fetchClone(places, url, ref, root, options));
+          alone = retry.catch(() => {});
+          return retry;
+        },
+      );
+      if (ref === undefined) fetched.add(key);
+      return clone;
+    } catch (error) {
+      if (error instanceof GitError) failed.set(key, error);
+      throw error;
+    }
+  };
+}
+
 /**
  * Compares each fork's `base` with the skill's folder at the commit upstream has now, and records
  * what it found in `state.forks`. Returns the forks whose upstream moved since the last sync that
@@ -146,7 +194,8 @@ interface ForkHead {
  * source in the manifest reads the commit that source synced to, and keeps what was found before
  * when that source did not update this run. A full online sync also checks standalone Git forks
  * with known Git provenance, fetching each repository once however many forks came from it. A fork
- * with no known Git origin is not fetched automatically.
+ * with no known Git origin is not fetched automatically. Up to four repositories are checked
+ * together, the forks of each one after another, as they share its checkouts.
  */
 export async function checkForks(
   places: Places,
@@ -158,19 +207,20 @@ export async function checkForks(
 ): Promise<{ updates: ForkUpdate[]; warnings: string[] }> {
   const updates: ForkUpdate[] = [];
   const warnings: string[] = [];
-  // Only fetches that worked: after a dropped connection the next fork of the repository tries again.
-  const fetched = new Set<string>();
   const forks = (state.forks ??= {});
-  const couldNotTell = (name: string, reason: string) =>
-    warnings.push(`could not tell whether ${name} changed upstream since you forked it: ${reason}`);
+  const couldNotTell = (name: string, reason: string): ForkCheck => ({
+    warning: `could not tell whether ${name} changed upstream since you forked it: ${reason}`,
+  });
   for (const name of Object.keys(forks)) if (!(name in loaded.root.forks)) delete forks[name];
-  for (const [name, fork] of Object.entries(loaded.root.forks)) {
-    if (nonGitFork(loaded, fork)) continue;
+  const entries = Object.entries(loaded.root.forks).filter(([, fork]) => !nonGitFork(loaded, fork));
+  const repositories = Map.groupBy(entries, ([, fork]) => repoKey(fork.from));
+  const fetch = forkFetches(repositories.size > 1);
+  const checkFork = async (name: string, fork: Fork): Promise<ForkCheck | undefined> => {
     let head: ForkHead;
     const source = forkGitSource(loaded, fork);
     if (source?.kind === "git") {
       const result = results.find((candidate) => candidate.id === source.id);
-      if (!result?.to || result.status === "error") continue;
+      if (!result?.to || result.status === "error") return undefined;
       head = {
         source: source.id,
         commit: result.to,
@@ -192,7 +242,7 @@ export async function checkForks(
               places,
               { from: source.git, path: fork.path },
               source.ref,
-              { team: source.via !== undefined },
+              { team: source.via !== undefined, fetch },
             );
             if (full.commit !== now.commit) throw new UserError("the fork moved during comparison");
             return full.dir;
@@ -207,14 +257,9 @@ export async function checkForks(
           gitUrl(fork.from) === fork.from &&
           !isCommitRef(fork.base ?? ""))
       )
-        continue;
+        return undefined;
       try {
-        const url = gitUrl(fork.from);
-        // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
-        const { dir, commit } = await forkUpstream(places, fork, undefined, {
-          readOnly: fetched.has(url),
-        });
-        fetched.add(url);
+        const { dir, commit } = await forkUpstream(places, fork, undefined, { fetch });
         head = {
           source: forkRepositoryLabel(fork.from),
           commit,
@@ -222,18 +267,17 @@ export async function checkForks(
           dir: async () => dir,
         };
       } catch {
-        couldNotTell(name, "could not fetch or read the upstream skill");
-        continue;
+        return couldNotTell(name, "could not fetch or read the upstream skill");
       }
     }
     const known = forks[name];
-    if (known && known.base === fork.base && known.upstream === head.commit) continue;
+    if (known && known.base === fork.base && known.upstream === head.commit) return undefined;
     let files: string[] = [];
     let tree = FORK_TREE_VERSION;
     // Without a base, nothing is known to be in common, so every upstream file counts as changed.
     if (fork.base === undefined || !head.commit.startsWith(fork.base.toLowerCase()))
       try {
-        const base = await forkBase(places, fork, head.team);
+        const base = await forkBase(places, fork, head.team, fetch);
         const dir = await head.dir();
         const upstream = hashDir(places, dir);
         const modes = executables(places, dir);
@@ -242,18 +286,30 @@ export async function checkForks(
         files = [...new Set([...contentChanges, ...modeChanges])].sort();
         tree += sha256(JSON.stringify([upstream, modes]));
       } catch {
-        couldNotTell(name, "could not compare the upstream skill with the recorded base");
-        continue;
+        return couldNotTell(name, "could not compare the upstream skill with the recorded base");
       }
-    forks[name] = {
+    const record = {
       ...(fork.base === undefined ? {} : { base: fork.base }),
       upstream: head.commit,
       tree,
       files,
     };
     // Said once for each new upstream version of the skill, not on every sync.
-    if (files.length > 0 && (!known || known.base !== fork.base || known.tree !== tree))
-      updates.push({ source: head.source, skill: name, files });
+    const changed = files.length > 0 && (!known || known.base !== fork.base || known.tree !== tree);
+    return { record, ...(changed && { update: { source: head.source, skill: name, files } }) };
+  };
+  const checks = new Map<string, ForkCheck | undefined>();
+  await runTogether(
+    [...repositories.values()].map((group) => async () => {
+      for (const [name, fork] of group) checks.set(name, await checkFork(name, fork));
+    }),
+  );
+  // In the plan's order, whichever repository answered first.
+  for (const [name] of entries) {
+    const { warning, record, update } = checks.get(name) ?? {};
+    if (warning) warnings.push(warning);
+    if (record) forks[name] = record;
+    if (update) updates.push(update);
   }
   return { updates, warnings };
 }
