@@ -168,7 +168,9 @@ function forkFetches(together: boolean): typeof fetchClone {
     // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
     if (options?.skillsOnly && fetched.has(key))
       return fetchClone(places, url, ref, root, { ...options, readOnly: true });
-    if (failed.has(key)) throw failed.get(key);
+    // A failed full checkout can leave a usable skills-only checkout for another fork.
+    const failureKey = options?.skillsOnly ? key : `${key}:full`;
+    if (failed.has(failureKey)) throw failed.get(failureKey);
     const repository = repoKey(url);
     const fetchAlone = () => {
       const turn = alone.then(() => fetchClone(places, url, ref, root, options));
@@ -192,7 +194,7 @@ function forkFetches(together: boolean): typeof fetchClone {
       if (ref === undefined) fetched.add(key);
       return clone;
     } catch (error) {
-      failed.set(key, error);
+      failed.set(failureKey, error);
       throw error;
     }
   };
