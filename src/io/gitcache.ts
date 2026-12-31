@@ -2,7 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } f
 import { join, posix } from "node:path";
 import { UserError } from "./errors.ts";
 import { execSignal, git, GitError } from "fleethosts/exec";
-import { isRecord, isRunning, readJsonOrNothing, samePath, sha256, writeJson } from "./fs.ts";
+import {
+  copyCached,
+  isRecord,
+  isRunning,
+  readJsonOrNothing,
+  samePath,
+  sha256,
+  writeJson,
+} from "./fs.ts";
 import { checkoutProblem, GIT_FOLDER, nameKey } from "./names.ts";
 import type { Places } from "fleethosts/places";
 
@@ -152,6 +160,7 @@ export async function fetchClone(
     check,
     cacheUrl = url,
     skillsOnly = false,
+    seed,
     signal: backgroundSignal,
   }: {
     offline?: boolean;
@@ -159,6 +168,12 @@ export async function fetchClone(
     cacheUrl?: string;
     /** The caller reads only skills: leave out the files of the repository that no skill has. */
     skillsOnly?: boolean;
+    /**
+     * Another cache's `root`: a repository missing here starts as a copy of the one there, so the
+     * fetch brings only what that lacks. Nothing is written there, and nothing it holds is trusted
+     * to be whole: when a fetch or checkout from the copy fails, it starts over from nothing.
+     */
+    seed?: string;
     signal?: AbortSignal;
     /** Why `url` may not be fetched, asked in the cache's own repository right before each fetch. */
     check?: (url: string, cwd: string) => Promise<string | undefined>;
@@ -234,12 +249,21 @@ export async function fetchClone(
     const fresh = !(existsSync(cache.repo) && (await usable(cache.repo, runGit)));
     let commit: string;
     let files: string[] = [];
+    let seeded = false;
     try {
       if (fresh) {
         rmSync(cache.repo, { recursive: true, force: true });
         mkdirSync(root, { recursive: true });
-        // No template: its sample hooks are the deepest files, and nothing here runs hooks.
-        await runGit(["init", "--quiet", "--bare", "--template=", "--", cache.repo]);
+        seeded =
+          seed !== undefined &&
+          attempt === 0 &&
+          (await copyRepo(join(seed, `${key}.git`), cache.repo)) &&
+          (await usable(cache.repo, runGit));
+        if (!seeded) {
+          rmSync(cache.repo, { recursive: true, force: true });
+          // No template: its sample hooks are the deepest files, and nothing here runs hooks.
+          await runGit(["init", "--quiet", "--bare", "--template=", "--", cache.repo]);
+        }
       }
       await allowed();
       const reason = readJsonOrNothing(whole);
@@ -262,6 +286,12 @@ export async function fetchClone(
         }
       }
     } catch (error) {
+      // The copy or the network: only a fetch without the copy tells. One that ran out of time
+      // would again.
+      if (seeded && !signal?.aborted && !(error instanceof GitError && error.result.timedOut)) {
+        rmSync(cache.repo, { recursive: true, force: true });
+        continue;
+      }
       const refuses = files.length > 0 ? REFUSES_FILES : REFUSES_FILTER;
       if (!refused && error instanceof GitError && refuses.test(error.result.stderr)) {
         refused = true;
@@ -299,6 +329,19 @@ export async function fetchClone(
     }
   }
 }
+
+/**
+ * Copies a bare repository that a sync or `git gc` may be changing. Refs come before objects, as git
+ * writes them after, so the copy names no commit fetched meanwhile that it lacks. The locks and
+ * half-written packs of a running git are its own.
+ */
+const copyRepo = async (from: string, to: string) =>
+  (await copyCached(from, to, (name) => name !== "objects" && !name.endsWith(".lock"))) &&
+  (await copyCached(
+    join(from, "objects"),
+    join(to, "objects"),
+    (name) => !/^tmp_|\.lock$/.test(name),
+  ));
 
 /** A server set not to leave files out. One that does not know how sends them all instead. */
 const REFUSES_FILTER = /filter '.*' not supported/;
