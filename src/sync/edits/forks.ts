@@ -1,15 +1,19 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { git } from "fleethosts/exec";
 import { type Places, placePaths } from "fleethosts/places";
 import {
   type CachedClone,
   changedFiles,
   changedModes,
+  cloneKey,
   executables,
   fetchClone,
   gitUrl,
   hashDir,
   isCommitRef,
+  lstat,
+  nameKey,
   repoKey,
   sha256,
   UserError,
@@ -51,22 +55,55 @@ function forkFolder(places: Places, clone: CachedClone, path: string): string {
   return dir;
 }
 
+/** A partial checkout is sure to have every file of a folder only when that folder has a SKILL.md. */
+const mayLackFiles = (clone: CachedClone, dir: string) =>
+  clone.skillsOnly === true && !lstat(join(dir, "SKILL.md"))?.isFile();
+
+/** Git lists the link itself, never the paths reached through it. */
+function hasLinkedParent(root: string, path: string) {
+  for (
+    let parent = dirname(path);
+    parent !== root && parent !== dirname(parent);
+    parent = dirname(parent)
+  )
+    if (lstat(parent)?.isSymbolicLink()) return true;
+  return false;
+}
+
+/** The fork's folder at `ref`, downloading only the repository's skills when that is enough. */
 export async function forkUpstream(
   places: Places,
   fork: { from: string; path: string },
   ref?: string,
-  team = false,
+  { team = false, readOnly = false }: { team?: boolean; readOnly?: boolean } = {},
 ) {
-  const clone = await fetchClone(places, gitUrl(fork.from), ref, forkCache(places), {
-    check: team ? teamGitProblem : undefined,
-  });
+  const url = gitUrl(fork.from);
+  const cache = forkCache(places);
+  const fetch = (options: { skillsOnly?: boolean; readOnly?: boolean }) =>
+    fetchClone(places, url, ref, cache, { ...options, check: team ? teamGitProblem : undefined });
+  let clone = await fetch({ skillsOnly: true, readOnly });
+  const dir = forkFolder(places, clone, fork.path);
+  if (mayLackFiles(clone, dir)) {
+    if (existsSync(dir) || hasLinkedParent(clone.dir, dir)) clone = await fetch({});
+    else {
+      // Git pathspecs can miss a replacement file on a case-insensitive filesystem.
+      const listed = await git(["ls-tree", "-rz", "--name-only", "--full-tree", clone.commit], {
+        cwd: join(cache, `${cloneKey(url, ref)}.git`),
+        allowFail: true,
+      });
+      const fold = (path: string) => path.split("/").map(nameKey).join("/");
+      const key = fold(fork.path);
+      if (listed.code !== 0 || listed.stdout.split("\0").some((file) => fold(file) === key))
+        clone = await fetch({});
+    }
+  }
   return { dir: forkFolder(places, clone, fork.path), commit: clone.commit };
 }
 
 /** The fork's base folder upstream, or undefined when the fork records no base. */
 export async function forkBase(places: Places, fork: Fork, team = false) {
   if (fork.base === undefined) return undefined;
-  return (await forkUpstream(places, fork, fork.base, team)).dir;
+  return (await forkUpstream(places, fork, fork.base, { team })).dir;
 }
 
 function forkRepositoryLabel(from: string): string {
@@ -150,13 +187,12 @@ export async function checkForks(
             },
           );
           const dir = forkFolder(places, now, fork.path);
-          // Without its manifest a partial checkout can omit surviving files of the fork.
-          if (now.skillsOnly && !existsSync(join(dir, "SKILL.md"))) {
+          if (mayLackFiles(now, dir)) {
             const full = await forkUpstream(
               places,
               { from: source.git, path: fork.path },
               source.ref,
-              source.via !== undefined,
+              { team: source.via !== undefined },
             );
             if (full.commit !== now.commit) throw new UserError("the fork moved during comparison");
             return full.dir;
@@ -175,14 +211,13 @@ export async function checkForks(
       try {
         const url = gitUrl(fork.from);
         // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
-        const clone = await fetchClone(places, url, undefined, forkCache(places), {
+        const { dir, commit } = await forkUpstream(places, fork, undefined, {
           readOnly: fetched.has(url),
         });
         fetched.add(url);
-        const dir = forkFolder(places, clone, fork.path);
         head = {
           source: forkRepositoryLabel(fork.from),
-          commit: clone.commit,
+          commit,
           team: false,
           dir: async () => dir,
         };
