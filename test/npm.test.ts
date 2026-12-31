@@ -193,7 +193,7 @@ it("refuses a version other than the exact one asked for", async () => {
   );
 });
 
-it.each(["^2", "~1.0", "1", "1.x", "x", "v1", "*", "a/b", ".."])(
+it.each(["^2", "~1.0", "1", "1.x", "x", "vx", "vx.x", "v1", "*", "a/b", ".."])(
   "leaves %s, which can be a range or a path, to the packument",
   async (want) => {
     const server = answering({ "/pkg": packument });
@@ -234,4 +234,18 @@ it.each([
   await expect(resolveNpm("pkg", base, "cache", answering(answers))).rejects.toThrow(
     "npm pkg: the registry gave an invalid version",
   );
+});
+
+it("gets the verification hash from the packument when the manifest omits it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "skillrc-npm-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const server = registry(root, base, "verified");
+  const pkg = await fetchNpm(places(), "pkg", base, join(root, "cache"), {
+    fetch: async (input, init) =>
+      input === `${base}/pkg/latest`
+        ? Response.json({ name: "pkg", version: "1.0.0", dist: { tarball: `${base}/package.tgz` } })
+        : server.fetch(input, init),
+  });
+  expect(server.requests).toHaveLength(1);
+  expect(readFileSync(join(pkg.dir, "value.txt"), "utf8")).toBe("verified");
 });

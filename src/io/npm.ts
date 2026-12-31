@@ -47,7 +47,7 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
  * A dist-tag that no semver range can be. Some registries answer a range with its newest version,
  * and `resolveNpm` takes no ranges.
  */
-const TAG = /^(?!v\d|[vx](?:\.|$))[a-z][\w.-]*$/i;
+const TAG = /^(?!v+\d|v*[vx](?:\.|$))[a-z][\w.-]*$/i;
 
 /** Largest tarball downloaded, and the most it unpacks to. */
 const TARBALL_LIMIT = 100 * 1024 * 1024;
@@ -186,22 +186,24 @@ export function createCappedFetch(
   };
 }
 
+function verificationHash({ integrity, shasum }: { integrity?: unknown; shasum?: unknown }) {
+  if (typeof integrity === "string") {
+    const [algorithm, expected] = integrity.split(/-(.*)/s);
+    if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm))
+      return { algorithm, expected, encoding: "base64" } as const;
+  }
+  if (typeof shasum === "string" && shasum)
+    return { algorithm: "sha1", expected: shasum, encoding: "hex" } as const;
+  return undefined;
+}
+
 function verify(bytes: Uint8Array, dist: NpmDist, label: string) {
-  if (typeof dist.integrity === "string") {
-    const [algorithm, expected] = dist.integrity.split(/-(.*)/s);
-    if (algorithm && expected && ["sha512", "sha384", "sha256", "sha1"].includes(algorithm)) {
-      const actual = createHash(algorithm).update(bytes).digest("base64");
-      if (actual !== expected)
-        throw new Error(`${label}: tarball integrity mismatch (${algorithm})`);
-      return;
-    }
-  }
-  if (typeof dist.shasum === "string") {
-    if (createHash("sha1").update(bytes).digest("hex") !== dist.shasum)
-      throw new Error(`${label}: tarball shasum mismatch`);
-    return;
-  }
-  throw new Error(`${label}: the registry gave no integrity hash`);
+  const hash = verificationHash(dist);
+  if (!hash) throw new Error(`${label}: the registry gave no integrity hash`);
+  const { algorithm, expected, encoding } = hash;
+  if (createHash(algorithm).update(bytes).digest(encoding) === expected) return;
+  if (encoding === "hex") throw new Error(`${label}: tarball shasum mismatch`);
+  throw new Error(`${label}: tarball integrity mismatch (${algorithm})`);
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -329,6 +331,7 @@ async function readManifest(response: Response, name: string, want: string) {
     return undefined;
   // Huawei's mirror gives a path here.
   if (typeof dist.tarball !== "string" || !urlOrigin(dist.tarball)) return undefined;
+  if (!verificationHash(dist)) return undefined;
   return { version, dist };
 }
 
