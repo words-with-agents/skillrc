@@ -42,6 +42,12 @@ const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i
 const VERSION = /^[0-9A-Za-z](?:[0-9A-Za-z.+_-]{0,126}[0-9A-Za-z])?$/;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
 
+/**
+ * A dist-tag that no semver range can be. Some registries answer a range with its newest version,
+ * and `resolveNpm` takes no ranges.
+ */
+const TAG = /^(?!v\d|[vx](?:\.|$))[a-z][\w.-]*$/i;
+
 /** Largest tarball downloaded, and the most it unpacks to. */
 const TARBALL_LIMIT = 100 * 1024 * 1024;
 
@@ -255,7 +261,7 @@ interface NpmDist {
 
 interface NpmRequest {
   sendToken?: boolean;
-  /** What fetches the packument and the tarball. */
+  /** What fetches the registry's answers and the tarball. */
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 }
@@ -298,6 +304,33 @@ export function cachedNpm(
   return existsSync(dir) ? { name, dir, version: want, packageKey } : undefined;
 }
 
+/**
+ * What `<package>/<version or tag>` answered, or undefined when only the packument can tell:
+ * GitHub Packages, Azure Artifacts and JSR do not serve this path.
+ */
+async function readManifest(response: Response, name: string, want: string) {
+  const { status } = response;
+  // The packument would be refused too, or keep the caller waiting on a server in trouble.
+  if (status === 401 || status === 403 || status === 429 || status >= 500)
+    throw new Error(`npm ${name}: registry answered ${status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const manifest: unknown = await response.json().catch((error: unknown) => {
+    // A web page, not a dropped connection.
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  });
+  if (!isRecord(manifest) || manifest.name !== name || !isRecord(manifest.dist)) return undefined;
+  const { version, dist } = manifest;
+  if (typeof version !== "string" || (EXACT_VERSION.test(want) && version !== want))
+    return undefined;
+  // Huawei's mirror gives a path here.
+  if (typeof dist.tarball !== "string" || !urlOrigin(dist.tarball)) return undefined;
+  return { version, dist };
+}
+
 /** Finds the version `spec` names, asking the registry unless the cache holds it. Writes nothing. */
 export async function resolveNpm(
   spec: string,
@@ -310,27 +343,43 @@ export async function resolveNpm(
   const { name, want, base, packageKey, folder } = npmPackage(spec, registry, cacheRoot);
   cancel?.throwIfAborted();
   const signal = deadline(30_000, cancel);
-  const requestPackument = (accept: string) =>
-    fetch(`${base}/${name.replace("/", "%2f")}`, {
+  const request = (path: string, accept: string, redirect?: "manual") =>
+    fetch(`${base}/${name.replace("/", "%2f")}${path}`, {
       headers: { accept, ...headers(sendToken) },
       signal,
+      redirect,
     });
-  let response = await requestPackument(
-    "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8",
-  );
-  if (response.status === 406 || response.status === 404) {
-    await response.body?.cancel();
-    response = await requestPackument("application/json");
-  }
-  if (!response.ok) throw new Error(`npm ${name}: registry answered ${response.status}`);
-  const packument: unknown = await response.json();
-  if (!isRecord(packument) || !isRecord(packument.versions))
-    throw new Error(`npm ${name}: unexpected registry response`);
-  const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
-  const tagged = tags[want];
-  const version = typeof tagged === "string" ? tagged : want;
-  const manifest = packument.versions[version];
-  const dist = isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {};
+  const requestPackument = async () => {
+    let response = await request(
+      "",
+      "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8",
+    );
+    if (response.status === 406 || response.status === 404) {
+      await response.body?.cancel();
+      response = await request("", "application/json");
+    }
+    if (!response.ok) throw new Error(`npm ${name}: registry answered ${response.status}`);
+    const packument: unknown = await response.json();
+    if (!isRecord(packument) || !isRecord(packument.versions))
+      throw new Error(`npm ${name}: unexpected registry response`);
+    const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
+    const tagged = tags[want];
+    const version = typeof tagged === "string" ? tagged : want;
+    const manifest = packument.versions[version];
+    return { version, dist: isRecord(manifest) && isRecord(manifest.dist) ? manifest.dist : {} };
+  };
+  // A packument holds every version, megabytes for some packages, so ask for the one first. Its
+  // redirects are not followed: GitLab sends this path to npmjs even for a package it holds, where
+  // anyone can publish that name.
+  const single =
+    EXACT_VERSION.test(want) || TAG.test(want)
+      ? await readManifest(
+          await request(`/${encodeURIComponent(want)}`, "application/json", "manual"),
+          name,
+          want,
+        )
+      : undefined;
+  const { version, dist } = single ?? (await requestPackument());
   const { tarball, integrity, shasum } = dist;
   if (typeof tarball !== "string") throw new Error(`npm ${name}: no version or tag "${want}"`);
   if (!VERSION.test(version)) throw new Error(`npm ${name}: the registry gave an invalid version`);

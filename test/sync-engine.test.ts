@@ -1574,20 +1574,16 @@ describe("npm requests of one sync", () => {
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       requests.push({ url, token: new Headers(init.headers).get("authorization") });
       await answer(url, init);
-      const [name = "", version] = url.slice(base.length + 1).split("/");
-      if (version) return new Response(tarball(version));
-      const versions = ["1.0.0", "2.0.0"].map((each) => [
-        each,
-        {
-          dist: {
-            tarball: `${base}/${name}/${each}`,
-            integrity: `sha512-${createHash("sha512").update(tarball(each)).digest("base64")}`,
-          },
-        },
-      ]);
+      const [name = "", want = "", file] = url.slice(base.length + 1).split("/");
+      if (file) return new Response(tarball(file));
+      const version = { latest: "2.0.0", old: "1.0.0" }[want] ?? want;
       return Response.json({
-        "dist-tags": { latest: "2.0.0", old: "1.0.0" },
-        versions: Object.fromEntries(versions),
+        name,
+        version,
+        dist: {
+          tarball: `${base}/${name}/-/${version}`,
+          integrity: `sha512-${createHash("sha512").update(tarball(version)).digest("base64")}`,
+        },
       });
     });
     return requests;
@@ -1614,13 +1610,19 @@ describe("npm requests of one sync", () => {
       ]),
     );
     expect((await sync(places, engine, { dryRun: true })).ok).toBe(true);
-    expect(requests.splice(0).map(({ url }) => url)).toEqual([`${base}/pkg`, `${base}/pkg/2.0.0`]);
+    expect(requests.splice(0).map(({ url }) => url)).toEqual([
+      `${base}/pkg/latest`,
+      `${base}/pkg/-/2.0.0`,
+    ]);
     expect((await sync(places, engine)).ok).toBe(true);
-    expect(requests.splice(0).map(({ url }) => url)).toEqual([`${base}/pkg`, `${base}/pkg/2.0.0`]);
+    expect(requests.splice(0).map(({ url }) => url)).toEqual([
+      `${base}/pkg/latest`,
+      `${base}/pkg/-/2.0.0`,
+    ]);
     expect(live("a", "one")).toBe(skillMd("one", "2.0.0"));
     expect(live("b", "two")).toBe(skillMd("two", "2.0.0"));
     expect((await sync(places, engine)).ok).toBe(true);
-    expect(requests.map(({ url }) => url)).toEqual([`${base}/pkg`]);
+    expect(requests.map(({ url }) => url)).toEqual([`${base}/pkg/latest`]);
   });
 
   it("keeps the token and the team URL rules of each source", async () => {
@@ -1640,8 +1642,12 @@ describe("npm requests of one sync", () => {
       ),
     );
     const asked = (url: string) => requests.filter((request) => request.url === url);
-    expect(asked(`${base}/pkg`).map(({ token }) => token)).toEqual([null, "Bearer secret", null]);
-    expect(asked(`${here}/pkg`)).toHaveLength(1);
+    expect(asked(`${base}/pkg/latest`).map(({ token }) => token)).toEqual([
+      null,
+      "Bearer secret",
+      null,
+    ]);
+    expect(asked(`${here}/pkg/latest`)).toHaveLength(1);
     expect(report.sources.find(({ id }) => id === "team-here")!.error).toContain(
       "only from another machine",
     );
@@ -1653,7 +1659,7 @@ describe("npm requests of one sync", () => {
     let downloads = 0;
     let mostDownloads = 0;
     const requests = registry(async (url) => {
-      const download = /\d$/.test(url);
+      const download = url.includes("/-/");
       if (download) mostDownloads = Math.max(mostDownloads, ++downloads);
       else mostLookups = Math.max(mostLookups, ++lookups);
       await new Promise((done) => setTimeout(done, 20));
@@ -1671,16 +1677,16 @@ describe("npm requests of one sync", () => {
     );
     expect(report.errors).toEqual([]);
     expect({ mostLookups, mostDownloads }).toEqual({ mostLookups: 4, mostDownloads: 1 });
-    expect(requests.map(({ url }) => url).filter((url) => /\d$/.test(url))).toEqual(
-      names.flatMap((name) => [`${base}/${name}/2.0.0`, `${base}/${name}/1.0.0`]),
+    expect(requests.map(({ url }) => url).filter((url) => url.includes("/-/"))).toEqual(
+      names.flatMap((name) => [`${base}/${name}/-/2.0.0`, `${base}/${name}/-/1.0.0`]),
     );
     expect(live("f", "one")).toBe(skillMd("one", "2.0.0"));
     expect(live("f-old", "one")).toBe(skillMd("one", "1.0.0"));
   });
 
   it.each([
-    ["lookup", `${base}/pkg`, 2, 1],
-    ["tarball", `${base}/pkg/2.0.0`, 2, 2],
+    ["lookup", `${base}/pkg/latest`, 2, 1],
+    ["tarball", `${base}/pkg/-/2.0.0`, 2, 2],
   ])("asks again after one dropped %s, then shares the answer", async (_what, drop, asked, got) => {
     let dropped = false;
     const requests = registry((url) => {
@@ -1701,18 +1707,18 @@ describe("npm requests of one sync", () => {
     ]);
     expect(live("fourth", "one")).toBe(skillMd("one", "2.0.0"));
     const count = (url: string) => requests.filter((request) => request.url === url).length;
-    expect([count(`${base}/pkg`), count(`${base}/pkg/2.0.0`)]).toEqual([asked, got]);
+    expect([count(`${base}/pkg/latest`), count(`${base}/pkg/-/2.0.0`)]).toEqual([asked, got]);
   });
 
   it("keeps a second try within four lookups at a time", async () => {
     let lookups = 0;
     let most = 0;
     const requests = registry(async (url) => {
-      if (/\d$/.test(url)) return;
+      if (url.includes("/-/")) return;
       most = Math.max(most, ++lookups);
-      await new Promise((done) => setTimeout(done, url.endsWith("/gone") ? 5 : 60));
+      await new Promise((done) => setTimeout(done, url.endsWith("/gone/latest") ? 5 : 60));
       lookups--;
-      if (url.endsWith("/gone")) throw new TypeError("fetch failed");
+      if (url.endsWith("/gone/latest")) throw new TypeError("fetch failed");
     });
     const others = ["a", "b", "c", "d", "e", "f"];
     const report = await sync(
@@ -1730,14 +1736,13 @@ describe("npm requests of one sync", () => {
       "error",
       ...others.map(() => "installed"),
     ]);
-    expect(requests.filter(({ url }) => url === `${base}/gone`)).toHaveLength(2);
+    expect(requests.filter(({ url }) => url === `${base}/gone/latest`)).toHaveLength(2);
     expect(most).toBe(4);
   });
 
   it("uses an exact version an earlier tag unpacked, though its own lookup failed", async () => {
-    let lookups = 0;
     const requests = registry((url) => {
-      if (url === `${base}/pkg` && ++lookups === 2) throw new TypeError("fetch failed");
+      if (url === `${base}/pkg/2.0.0`) throw new TypeError("fetch failed");
     });
     const report = await sync(
       places,
@@ -1774,7 +1779,7 @@ describe("npm requests of one sync", () => {
     write(pointer, scratch);
     const report = await sync(places, engine);
     expect(report.sources[0]!.error).toContain("interrupted merge");
-    expect(requests.map(({ url }) => url)).toEqual([`${base}/b`]);
+    expect(requests.map(({ url }) => url)).toEqual([`${base}/b/latest`]);
   });
 
   it("stops every lookup, and starts no other, when the sync is stopped", async () => {

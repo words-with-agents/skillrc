@@ -69,7 +69,7 @@ Git failures throw `GitError` from `fleethosts/exec`.
 | Git cache fetch / clone / clone fetch | 600 s / 600 s / 300 s | `fetchClone` and working clones |
 | `createCappedFetch` wait / file / source / concurrency | 30 s / 5 min / 15 min / 8 | HTTP answer/idle, transfer, source |
 | `guardedFetch` redirects | 20 | Maximum followed redirects |
-| `fetchNpm` packument / tarball | 30 s / 60 s | Packument (with 406/404 fallback), tarball |
+| `fetchNpm` lookup / tarball | 30 s / 60 s | One version's manifest, or the packument from a registry without it; tarball |
 | Tarball packed / unpacked / entries | 100 MB / 100 MB / 50,000 | `fetchNpm` and archive readers |
 | One skill (`SKILL_LIMITS`) | 10,000 files, 200 MB, depth 32 | `SkillTooLargeError` |
 | One source / single file | 50,000 files, 1 GB / 200 MB | Source skills; synced file/definition |
