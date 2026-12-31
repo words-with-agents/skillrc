@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { isNativeError } from "node:util/types";
 import { errorMessage } from "./errors.ts";
 import { isErrno, isRecord } from "./fs.ts";
 import { envName, type Places } from "fleethosts/places";
@@ -319,7 +320,7 @@ async function readManifest(response: Response, name: string, want: string) {
   }
   const manifest: unknown = await response.json().catch((error: unknown) => {
     // A web page, not a dropped connection.
-    if (error instanceof SyntaxError) return undefined;
+    if (isNativeError(error) && error.name === "SyntaxError") return undefined;
     throw error;
   });
   if (!isRecord(manifest) || manifest.name !== name || !isRecord(manifest.dist)) return undefined;

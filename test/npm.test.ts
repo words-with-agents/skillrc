@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { create } from "tar";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { fetchNpm, resolveNpm } from "../src/io/npm.ts";
@@ -158,6 +159,16 @@ it.each<[string, () => Response]>([
     () => new Response(null, { status: 302, headers: { location: "https://registry.npmjs.org/" } }),
   ],
   ["a web page", () => new Response("<html>")],
+  [
+    "a JSON syntax error from another realm",
+    () => {
+      const response = new Response();
+      response.json = async () => {
+        throw runInNewContext("new SyntaxError()");
+      };
+      return response;
+    },
+  ],
   ["null", () => Response.json(null)],
   ["no version", () => Response.json({ name: "pkg", dist })],
   ["no tarball", () => Response.json({ name: "pkg", version: "9.0.0", dist: {} })],
