@@ -2970,7 +2970,7 @@ describe.skipIf(process.platform === "win32")("forks of several repositories", (
     vi.stubEnv("GIT_SSH_COMMAND", transport);
     vi.stubEnv("GIT_SSH_VARIANT", "simple");
     const engine = host(() => plan([local("personal", personal, true)], { forks }));
-    return { update, run: () => sync(places, engine) };
+    return { forks, update, run: () => sync(places, engine) };
   }
 
   it("checks up to four at once and reports in the plan's order", async () => {
@@ -2997,7 +2997,16 @@ describe.skipIf(process.platform === "win32")("forks of several repositories", (
     expect(most).toBe(4);
   });
 
-  it("asks a failing repository once and keeps what was found before", async () => {
+  it("looks up a missing abbreviated base once for both forks", async () => {
+    const log = join(root, "log");
+    const { forks, run } = forked(`if [ "$repo" = a ]; then echo a >> '${log}'; fi`);
+    for (const name of ["a", "a2"]) forks[name] = { ...forks[name]!, base: "deadbeefdead" };
+    expect((await run()).warnings).toHaveLength(2);
+    // Git asks for HEAD, then the short ref, then the history to resolve it.
+    expect(readFileSync(log, "utf8")).toBe("a\n".repeat(3));
+  });
+
+  it("shares a failed fetch across forks and keeps what was found before", async () => {
     const log = join(root, "log");
     const down = join(root, "down");
     const { update, run } = forked(
@@ -3010,7 +3019,7 @@ describe.skipIf(process.platform === "win32")("forks of several repositories", (
     update("three");
     write(down, "");
     const failed = await run();
-    expect(readFileSync(log, "utf8")).toBe("b\n");
+    expect(readFileSync(log, "utf8")).toBe("b\n".repeat(hasControllingTerminal() ? 2 : 1));
     expect(failed.warnings).toEqual(
       ["b", "b2"].map((name) => expect.stringContaining(`whether ${name} changed upstream`)),
     );

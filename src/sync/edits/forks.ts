@@ -156,7 +156,7 @@ interface ForkCheck {
  */
 function forkFetches(together: boolean): typeof fetchClone {
   const fetched = new Set<string>();
-  const failed = new Map<string, GitError>();
+  const failed = new Map<string, unknown>();
   const signal = together ? new AbortController().signal : undefined;
   let alone: Promise<unknown> = Promise.resolve();
   return async (places, url, ref, root, options) => {
@@ -164,8 +164,7 @@ function forkFetches(together: boolean): typeof fetchClone {
     // A concurrent diff or merge can refresh the checkout. Read its current commit with it.
     if (options?.skillsOnly && fetched.has(key))
       return fetchClone(places, url, ref, root, { ...options, readOnly: true });
-    const failure = failed.get(key);
-    if (failure) throw failure;
+    if (failed.has(key)) throw failed.get(key);
     const started = performance.now();
     try {
       const clone = await fetchClone(places, url, ref, root, { ...options, signal }).catch(
@@ -181,7 +180,7 @@ function forkFetches(together: boolean): typeof fetchClone {
       if (ref === undefined) fetched.add(key);
       return clone;
     } catch (error) {
-      if (error instanceof GitError) failed.set(key, error);
+      failed.set(key, error);
       throw error;
     }
   };
