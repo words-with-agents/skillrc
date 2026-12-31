@@ -28,6 +28,8 @@ The **store** (`<state>/store/<id>`) holds copies of vendored sources (`git`, `n
 
 A sync reads an `index` source's index every time, but downloads an archive only when its `digest` differs from the one the installed copy came from. It reads up to four sites together, one source at a time for each origin, and applies them in plan order. A skill without a `digest` is downloaded on every sync.
 
+For `npm` sources, a sync looks up versions and downloads tarballs up to four requests at a time, and unpacks them in plan order. Tarballs wait in memory, 64 MB together at most. One that passes that limit, or that is still arriving after 5 seconds, is downloaded in its source's turn.
+
 From a `git` source's repository, a sync downloads only the folders that hold a `SKILL.md`. It downloads every file when a source of that repository sets `files` or is a working `clone`, when a skill is at the root or holds a link, or when most files belong to skills. A fork's upstream is downloaded the same way, or whole when its folder there has no `SKILL.md`.
 
 When a later source defines a skill, file or MCP server that an earlier one already provides, **shadowing** lets the first source win. Skill names differing only in case or Unicode form count as one, matching macOS and Windows folders (files fold case on macOS and Windows only; MCP server names match exact case). Losers appear in `report.shadowed` as `{ skill, winner, loser }`; upstream case or Unicode renames appear in `report.renamed` as `{ from, to }`.

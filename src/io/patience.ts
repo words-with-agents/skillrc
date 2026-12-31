@@ -20,3 +20,12 @@ export function expireAfter(ms: number, expired: () => void, { unref = false } =
   if (unref) timer.unref();
   return () => clearInterval(timer);
 }
+
+/** `AbortSignal.timeout`, for a request that is under way while another source's turn blocks. */
+export function patientTimeout(ms: number): AbortSignal {
+  const controller = new AbortController();
+  const expired = () =>
+    controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  expireAfter(ms, expired, { unref: true });
+  return controller.signal;
+}

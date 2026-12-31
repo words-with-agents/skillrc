@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { isNativeError } from "node:util/types";
 import { errorMessage } from "./errors.ts";
 import { isErrno, isRecord } from "./fs.ts";
-import { expireAfter } from "./patience.ts";
+import { expireAfter, patientTimeout } from "./patience.ts";
 import { envName, type Places } from "fleethosts/places";
 import { extractStripped, gunzipCapped, readTgz } from "./tar.ts";
 
@@ -56,16 +56,16 @@ const TARBALL_LIMIT = 100 * 1024 * 1024;
 async function readCapped(
   response: Response,
   label: string,
-  onChunk: (bytes: number) => void = () => {},
+  onChunk: (bytes: number, declared: number) => void = () => {},
 ): Promise<Uint8Array<ArrayBuffer>> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > TARBALL_LIMIT)
     throw new Error(`${label}: the tarball is too large (${declared} bytes)`);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  onChunk(0);
+  onChunk(0, declared);
   for await (const chunk of response.body ?? []) {
-    onChunk(chunk.byteLength);
+    onChunk(chunk.byteLength, declared);
     size += chunk.byteLength;
     if (size > TARBALL_LIMIT) throw new Error(`${label}: the tarball is larger than 100 MB`);
     chunks.push(chunk);
@@ -274,7 +274,7 @@ interface NpmRequest {
 }
 
 function deadline(ms: number, cancel: AbortSignal | undefined) {
-  const timeout = AbortSignal.timeout(ms);
+  const timeout = patientTimeout(ms);
   return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
 }
 
@@ -404,14 +404,16 @@ export async function resolveNpm(
   };
 }
 
-/** Downloads and unpacks `release` into the cache, unless its folder is already there. */
-export async function unpackNpm(
-  places: Places,
-  { name, dir, version, packageKey, dist }: NpmRelease,
+/** Downloads the tarball of `release` and verifies it. Writes nothing. */
+export async function downloadNpm(
+  { name, version }: NpmRelease,
+  dist: NpmDist,
   registry: string | undefined,
   { sendToken = true, fetch = globalThis.fetch, signal: cancel }: NpmRequest = {},
+  /** Told the size of each piece as it arrives, and what the server said the whole one is. */
+  onChunk?: (bytes: number, declared: number) => void,
 ) {
-  if (!dist || existsSync(dir)) return { dir, version, packageKey };
+  cancel?.throwIfAborted();
   const url = dist.tarball;
   // The token is for the registry; a packument can point the tarball at any host.
   const tarballOrigin = urlOrigin(url);
@@ -423,9 +425,18 @@ export async function unpackNpm(
   });
   if (!tarball.ok)
     throw new Error(`npm ${name}@${version}: tarball download answered ${tarball.status}`);
-  const bytes = await readCapped(tarball, `npm ${name}@${version}`);
+  const bytes = await readCapped(tarball, `npm ${name}@${version}`, onChunk);
   cancel?.throwIfAborted();
   verify(bytes, dist, `npm ${name}@${version}`);
+  return bytes;
+}
+
+/** Unpacks the tarball of `release` into the cache. */
+export function unpackNpm(
+  places: Places,
+  { name, dir, version }: NpmRelease,
+  bytes: Uint8Array<ArrayBuffer>,
+) {
   let files: Map<string, Uint8Array>;
   try {
     files = readTgz(places, bytes);
@@ -448,7 +459,6 @@ export async function unpackNpm(
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-  return { dir, version, packageKey };
 }
 
 /**
@@ -463,5 +473,8 @@ export async function fetchNpm(
   request: NpmRequest = {},
 ) {
   const release = await resolveNpm(spec, registry, cacheRoot, request);
-  return unpackNpm(places, release, registry, request);
+  const { dir, version, packageKey, dist } = release;
+  if (dist && !existsSync(dir))
+    unpackNpm(places, release, await downloadNpm(release, dist, registry, request));
+  return { dir, version, packageKey };
 }

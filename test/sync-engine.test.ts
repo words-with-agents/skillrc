@@ -1655,35 +1655,98 @@ describe("npm requests of one sync", () => {
     );
   });
 
-  it("looks up four packages at once and downloads one tarball at a time, in source order", async () => {
-    let lookups = 0;
-    let mostLookups = 0;
-    let downloads = 0;
-    let mostDownloads = 0;
+  const count = (requests: { url: string }[], url: string) =>
+    requests.filter((request) => request.url === url).length;
+  const cached = () => {
+    const cache = join(places.state, "cache", "npm");
+    if (!existsSync(cache)) return [];
+    return readdirSync(cache).flatMap((registryKey) => readdirSync(join(cache, registryKey)));
+  };
+
+  it("sends four requests at once and unpacks nothing before its source's turn", async () => {
+    let running = 0;
+    let most = 0;
+    const first = Promise.withResolvers<void>();
     const requests = registry(async (url) => {
-      const download = url.includes("/-/");
-      if (download) mostDownloads = Math.max(mostDownloads, ++downloads);
-      else mostLookups = Math.max(mostLookups, ++lookups);
-      await new Promise((done) => setTimeout(done, 20));
-      if (download) downloads--;
-      else lookups--;
+      most = Math.max(most, ++running);
+      if (url === `${base}/a/-/2.0.0`) await first.promise;
+      else await new Promise((done) => setTimeout(done, 5));
+      running--;
     });
     const names = ["a", "b", "c", "d", "e", "f"];
     const sources = names.flatMap((name) => [
       source(name, name, { skills: "skills/one" }),
       source(`${name}-old`, `${name}@old`, { skills: "skills/one" }),
     ]);
-    const report = await sync(
+    const syncing = sync(
       places,
       host(() => plan(sources)),
     );
-    expect(report.errors).toEqual([]);
-    expect({ mostLookups, mostDownloads }).toEqual({ mostLookups: 4, mostDownloads: 1 });
-    expect(requests.map(({ url }) => url).filter((url) => url.includes("/-/"))).toEqual(
-      names.flatMap((name) => [`${base}/${name}/-/2.0.0`, `${base}/${name}/-/1.0.0`]),
-    );
+    await vi.waitFor(() => expect(count(requests, `${base}/f/-/2.0.0`)).toBe(1));
+    expect(cached()).toEqual([]);
+    first.resolve();
+    expect((await syncing).errors).toEqual([]);
+    expect(most).toBe(4);
+    for (const name of names)
+      for (const version of ["1.0.0", "2.0.0"])
+        expect(count(requests, `${base}/${name}/-/${version}`)).toBe(1);
     expect(live("f", "one")).toBe(skillMd("one", "2.0.0"));
     expect(live("f-old", "one")).toBe(skillMd("one", "1.0.0"));
+  });
+
+  it("downloads a version once when a later source's lookup names it first", async () => {
+    const requests = registry(async (url) => {
+      if (url === `${base}/pkg/latest`) await new Promise((done) => setTimeout(done, 40));
+    });
+    const report = await sync(
+      places,
+      host(() =>
+        plan([
+          source("tag", "pkg", { skills: "skills/one" }),
+          source("pin", "pkg@2.0.0", { skills: "skills/two" }),
+        ]),
+      ),
+    );
+    expect(report.errors).toEqual([]);
+    expect(count(requests, `${base}/pkg/-/2.0.0`)).toBe(1);
+  });
+
+  it.each([
+    ["past the memory limit", { "content-length": String(40 * 1024 * 1024) }, false],
+    ["on a slow link", undefined, true],
+  ])("downloads a tarball %s again in its source's turn", async (_what, headers, slow) => {
+    const requests = registry();
+    const answer = globalThis.fetch;
+    const letGo = Promise.withResolvers<void>();
+    const url = (name: string) => `${base}/${name}/-/2.0.0`;
+    vi.stubGlobal("fetch", async (asked: string, init: RequestInit) => {
+      const response = await answer(asked, init);
+      if (!asked.includes("/-/")) return response;
+      if (asked === url("a")) {
+        await letGo.promise;
+        return response;
+      }
+      if (asked !== url("c") || count(requests, asked) > 1)
+        return new Response(response.body, { headers });
+      init.signal!.addEventListener("abort", () => letGo.resolve());
+      if (!slow) await vi.waitFor(() => expect(count(requests, url("b"))).toBe(1));
+      return new Response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(new Uint8Array(1));
+            init.signal!.addEventListener("abort", () => body.error(init.signal!.reason));
+          },
+        }),
+        { headers },
+      );
+    });
+    const report = await sync(
+      places,
+      host(() => plan(["a", "b", "c"].map((name) => source(name, name, { skills: "skills/one" })))),
+    );
+    expect(report.errors).toEqual([]);
+    expect(["a", "b", "c"].map((name) => count(requests, url(name)))).toEqual([1, 1, 2]);
+    expect(live("c", "one")).toBe(skillMd("one", "2.0.0"));
   });
 
   it.each([
@@ -1708,8 +1771,8 @@ describe("npm requests of one sync", () => {
       "installed",
     ]);
     expect(live("fourth", "one")).toBe(skillMd("one", "2.0.0"));
-    const count = (url: string) => requests.filter((request) => request.url === url).length;
-    expect([count(`${base}/pkg/latest`), count(`${base}/pkg/-/2.0.0`)]).toEqual([asked, got]);
+    const asks = [`${base}/pkg/latest`, `${base}/pkg/-/2.0.0`].map((url) => count(requests, url));
+    expect(asks).toEqual([asked, got]);
   });
 
   it("keeps a second try within four lookups at a time", async () => {
@@ -1784,19 +1847,23 @@ describe("npm requests of one sync", () => {
     expect(requests.map(({ url }) => url)).toEqual([`${base}/b/latest`]);
   });
 
-  it("stops every lookup, and starts no other, when the sync is stopped", async () => {
+  it.each([
+    ["lookup", "/latest", 4],
+    ["tarball", "/-/", 8],
+  ])("stops every %s, and starts no other, when the sync is stopped", async (_what, hang, sent) => {
     vi.stubEnv("TOOLKIT_SYNC_TIMEOUT_MS", "300");
     let stopped = 0;
     const requests = registry(
-      (_url, { signal }) =>
-        new Promise((_done, fail) => {
+      (url, { signal }) =>
+        new Promise((done, fail) => {
+          if (!url.includes(hang)) return done();
           signal!.addEventListener("abort", () => {
             stopped++;
             fail(signal!.reason);
           });
         }),
     );
-    const sources = ["a", "a", "b", "c", "d", "e", "f"].map((name, i) =>
+    const sources = ["a", "g", "b", "c", "d", "e", "f"].map((name, i) =>
       source(`${name}${i}`, name),
     );
     await expect(
@@ -1805,7 +1872,7 @@ describe("npm requests of one sync", () => {
         host(() => plan(sources)),
       ),
     ).rejects.toThrow("while fetching a0");
-    expect({ asked: requests.length, stopped }).toEqual({ asked: 4, stopped: 4 });
+    expect({ asked: requests.length, stopped }).toEqual({ asked: sent, stopped: 4 });
     expect(existsSync(join(places.state, "sync.lock"))).toBe(false);
   });
 });
