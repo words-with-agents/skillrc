@@ -214,9 +214,6 @@ importers:
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
-      skills:
-        specifier: 'catalog:'
-        version: 1.9.0
       smol-toml:
         specifier: 'catalog:'
         version: 1.9.1
@@ -239,6 +236,9 @@ importers:
       publint:
         specifier: 'catalog:'
         version: 0.3.25
+      skills:
+        specifier: 'catalog:'
+        version: 1.9.0
       tsdown:
         specifier: 'catalog:'
         version: 0.23.8(oxc-resolver@11.24.2)(publint@0.3.25)(tsrs@0.20.1-ts7.1.0-beta)(typescript@7.0.2)

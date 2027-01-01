@@ -50,6 +50,14 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("core boundary", () => {
+  it("uses the bundled skills without installing a second copy", () => {
+    const pkg = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+    expect(pkg.dependencies).not.toHaveProperty("skills");
+    expect(reachable("sync.mjs").some((file) => file.includes(join("vendor", "skills")))).toBe(
+      true,
+    );
+  });
+
   for (const { dist, src } of CORE) {
     for (const entry of dist)
       it(`dist/${entry} and what it imports never name fleetrc or loadsheet`, () => {
