@@ -51,7 +51,6 @@
   "dependencies": {
     "fleethosts": "^0.4.1",
     "jsonc-parser": "catalog:",
-    "skills": "catalog:",
     "smol-toml": "catalog:",
     "tar": "catalog:",
     "whohosts": "^0.1.2"
@@ -61,6 +60,7 @@
     "glosslint": "catalog:",
     "knip": "catalog:",
     "publint": "catalog:",
+    "skills": "catalog:",
     "tsdown": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
